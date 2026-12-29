@@ -169,6 +169,14 @@ function createInitialState(level = 1) {
       invulnTimer: 0,
       headlightFlicker: 1,
     },
+    entity: {
+      proximity: 0.18, // 0 = far back, 1 = catches the bus
+      x: 18,
+      y: getLaneCenterY(1),
+      surgeTimer: 0,
+      pulsePhase: 0,
+      caught: false,
+    },
     clickRipple: null,
     notice: null,
     hazards: [],
@@ -435,6 +443,7 @@ function updateHighwayWorld(dt, roadSpeed) {
       bay.isSafe = Math.random() < (lastSafe ? 0.35 : 0.72);
       lastSafe = bay.isSafe;
       bay.resolved = false;
+      bay.missed = false;
       bay.dwellTimer = 0;
       bay.flickerPhase = Math.random() * Math.PI * 2;
     }
@@ -511,11 +520,12 @@ function showNotice(text, color = "#e2e8f0", duration = 2.0) {
 }
 
 function computeSafetyStatus(bus, activeBay) {
-  if (bus.health <= 1) {
+  const ent = state.entity;
+  if (bus.health <= 1 || ent.proximity >= 0.78) {
     return SafetyStatus.CRITICAL;
   }
 
-  if (activeBay && !activeBay.isSafe) {
+  if ((activeBay && !activeBay.isSafe) || ent.proximity >= 0.56) {
     return SafetyStatus.DANGER;
   }
 
@@ -533,8 +543,64 @@ function computeSafetyStatus(bus, activeBay) {
   }
 
   if (minThreatDist < 165) return SafetyStatus.DANGER;
-  if (minThreatDist < 310 || bus.health === 2) return SafetyStatus.CAUTION;
+  if (minThreatDist < 310 || bus.health === 2 || ent.proximity >= 0.36) return SafetyStatus.CAUTION;
   return SafetyStatus.SAFE;
+}
+
+function updateShadowEntity(dt, activeBay) {
+  const ent = state.entity;
+  const bus = state.bus;
+
+  ent.pulsePhase += dt * (2.6 + ent.proximity * 4.2);
+  ent.surgeTimer = Math.max(0, ent.surgeTimer - dt);
+
+  // Follow behind the bus smoothly
+  const targetY = bus.y + Math.sin(ent.pulsePhase * 0.7) * 5;
+  ent.y += (targetY - ent.y) * Math.min(1, dt * 4.5);
+
+  // Creep closer when bus slows down (unless safely stopped inside a lit bay)
+  const inSafeBay = activeBay && activeBay.isSafe && bus.stopState === StopState.IN_BAY;
+  const speedRatio = bus.maxSpeed > 0 ? bus.speed / bus.maxSpeed : 1;
+
+  if (!inSafeBay) {
+    if (speedRatio < 0.85) {
+      const slowFactor = (0.85 - speedRatio) / 0.85; // 0 -> 1 as bus nears full stop
+      const creepRate = 0.032 + slowFactor * 0.115;
+      ent.proximity += creepRate * dt;
+    } else {
+      // Gently fall back when cruising at full speed
+      ent.proximity -= 0.018 * dt;
+    }
+  }
+
+  // Detect missed safe stops passing behind the bus
+  const busRearX = bus.x - bus.width / 2;
+  for (const bay of state.ambient.busStops) {
+    if (bay.isSafe && !bay.resolved && !bay.missed && bay.x + STOP_BAY_WIDTH < busRearX - 18) {
+      bay.missed = true;
+      ent.proximity += 0.16;
+      ent.surgeTimer = 0.7;
+      state.screenShake = Math.max(state.screenShake, 7);
+      showNotice(`MISSED SAFE STOP S${bay.number}!  IT'S CLOSER`, "#fb923c", 2.0);
+    }
+  }
+
+  ent.proximity = Math.max(0.06, Math.min(1, ent.proximity));
+
+  // Map proximity (0..1) to horizontal position behind the bus
+  const farX = -32;
+  const closeX = busRearX - 4;
+  const surgeBoost = ent.surgeTimer > 0 ? Math.sin(ent.surgeTimer * 18) * 6 : 0;
+  ent.x = farX + (closeX - farX) * ent.proximity + surgeBoost;
+
+  // Entity catches the bus!
+  if (ent.proximity >= 1 && !ent.caught) {
+    ent.caught = true;
+    state.flashAlpha = 0.7;
+    state.screenShake = 18;
+    showNotice("THE SHADOW CAUGHT YOU", "#f87171", 2.0);
+    setState(GameState.LOSE);
+  }
 }
 
 function updatePlaying(dt) {
@@ -627,6 +693,8 @@ function updatePlaying(dt) {
       activeBay.resolved = true;
       if (activeBay.isSafe) {
         state.score += 150;
+        // Safe stop pushes the shadowy entity back
+        state.entity.proximity = Math.max(0.06, state.entity.proximity - 0.24);
         if (bus.health < bus.maxHealth) {
           bus.health += 1;
           showNotice(`SAFE STOP S${activeBay.number}  +150  +1 HULL`, "#6ee7b7", 2.2);
@@ -637,11 +705,14 @@ function updatePlaying(dt) {
       } else {
         bus.health -= 1;
         bus.invulnTimer = 1.4;
+        // Unsafe stop makes the shadowy entity surge noticeably closer
+        state.entity.proximity = Math.min(1, state.entity.proximity + 0.24);
+        state.entity.surgeTimer = 0.9;
         state.screenShake = 14;
         state.flashAlpha = 0.52;
         spawnSparks(bus.x, bus.y - 10, "#ef4444", 22);
         showNotice(`UNSAFE STOP S${activeBay.number}!  -1 HULL`, "#f87171", 2.2);
-        if (bus.health <= 0) {
+        if (bus.health <= 0 || state.entity.proximity >= 1) {
           setState(GameState.LOSE);
           return;
         }
@@ -657,6 +728,12 @@ function updatePlaying(dt) {
     if (state.notice.life <= 0) {
       state.notice = null;
     }
+  }
+
+  // Update shadowy entity following behind the bus
+  updateShadowEntity(dt, activeBay);
+  if (state.mode !== GameState.PLAYING) {
+    return;
   }
 
   // Update safetyStatus variable
@@ -1399,6 +1476,80 @@ function drawBus() {
   ctx.restore();
 }
 
+function drawShadowEntity() {
+  const ent = state.entity;
+  const p = ent.proximity;
+  const ex = ent.x;
+  const ey = ent.y;
+  const breathe = Math.sin(ent.pulsePhase) * 3;
+  const scale = 0.72 + p * 0.52;
+
+  ctx.save();
+
+  // Creeping dark shadow bank trailing behind the entity
+  const shadowMist = ctx.createRadialGradient(ex - 16, ey, 8, ex - 20, ey, 95 * scale);
+  shadowMist.addColorStop(0, `rgba(2, 1, 5, ${0.78 + p * 0.2})`);
+  shadowMist.addColorStop(0.55, `rgba(12, 4, 14, ${0.42 + p * 0.22})`);
+  shadowMist.addColorStop(1, "rgba(0, 0, 0, 0)");
+  ctx.fillStyle = shadowMist;
+  ctx.beginPath();
+  ctx.arc(ex - 16, ey, 95 * scale, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Wispy dark tendrils reaching toward the bus rear bumper
+  ctx.strokeStyle = `rgba(8, 4, 12, ${0.55 + p * 0.35})`;
+  ctx.lineWidth = 3 * scale;
+  ctx.lineCap = "round";
+  for (let i = -1; i <= 1; i++) {
+    const reach = (18 + p * 26) * scale;
+    const wave = Math.sin(ent.pulsePhase * 1.4 + i * 2.1) * (5 + p * 4);
+    ctx.beginPath();
+    ctx.moveTo(ex, ey + i * 11 * scale);
+    ctx.quadraticCurveTo(
+      ex + reach * 0.55,
+      ey + i * 9 * scale + wave,
+      ex + reach,
+      ey + i * 6 * scale - wave * 0.4
+    );
+    ctx.stroke();
+  }
+
+  // Hunched shadowy body silhouette
+  ctx.fillStyle = "#040206";
+  ctx.beginPath();
+  ctx.ellipse(ex - 4, ey + breathe * 0.4, 18 * scale, 26 * scale, 0.14, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Head silhouette slightly leaning forward
+  ctx.beginPath();
+  ctx.ellipse(ex + 6 * scale, ey - 14 * scale + breathe * 0.5, 11 * scale, 13 * scale, 0.2, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Piercing glowing crimson eyes tracking the bus
+  const eyeGlow = 0.55 + 0.45 * Math.min(1, p + (ent.surgeTimer > 0 ? 0.4 : 0));
+  const eyeRadius = (2.1 + p * 1.8) * Math.max(0.85, scale * 0.85);
+  ctx.fillStyle = `rgba(255, 42, 62, ${eyeGlow})`;
+  ctx.shadowColor = "rgba(255, 24, 48, 0.95)";
+  ctx.shadowBlur = 10 + p * 14;
+  ctx.beginPath();
+  ctx.arc(ex + 9 * scale, ey - 16 * scale + breathe * 0.5, eyeRadius, 0, Math.PI * 2);
+  ctx.arc(ex + 15 * scale, ey - 12 * scale + breathe * 0.5, eyeRadius * 0.9, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.shadowBlur = 0;
+
+  // Left-edge crimson dread pulse when entity gets dangerously close
+  if (p > 0.52) {
+    const dangerAlpha = ((p - 0.52) / 0.48) * (0.28 + 0.12 * Math.sin(ent.pulsePhase * 1.8));
+    const edgeGrad = ctx.createLinearGradient(0, 0, 200, 0);
+    edgeGrad.addColorStop(0, `rgba(170, 14, 28, ${dangerAlpha})`);
+    edgeGrad.addColorStop(1, "rgba(170, 14, 28, 0)");
+    ctx.fillStyle = edgeGrad;
+    ctx.fillRect(0, 0, 200, HEIGHT);
+  }
+
+  ctx.restore();
+}
+
 function drawClickRipple() {
   const ripple = state.clickRipple;
   if (!ripple) return;
@@ -1520,6 +1671,20 @@ function drawHUD() {
 
   ctx.fillStyle = "rgba(140, 160, 190, 0.6)";
   ctx.fillText(`${fpsDisplay} FPS`, WIDTH - 24, 40);
+
+  // Compact shadow entity proximity meter
+  const threatW = 104;
+  const threatX = WIDTH - 24 - threatW;
+  const threatY = 66;
+  const p = state.entity.proximity;
+  ctx.fillStyle = "rgba(180, 120, 130, 0.72)";
+  ctx.font = '11px "Courier New", Courier, monospace';
+  ctx.fillText("SHADOW", WIDTH - 24, threatY - 14);
+
+  ctx.fillStyle = "rgba(255, 255, 255, 0.1)";
+  ctx.fillRect(threatX, threatY, threatW, 6);
+  ctx.fillStyle = p > 0.72 ? "#ef4444" : p > 0.45 ? "#fb923c" : "#a78bfa";
+  ctx.fillRect(threatX, threatY, threatW * Math.max(0, Math.min(1, p)), 6);
 
   ctx.textAlign = "center";
   ctx.font = '12px "Courier New", Courier, monospace';
@@ -1780,6 +1945,7 @@ function render() {
   drawGuardrailsAndLaneMarkings();
   drawHazards();
   drawBus();
+  drawShadowEntity();
   drawClickRipple();
   drawParticles();
   drawStreetlamps();
