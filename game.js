@@ -10,7 +10,8 @@ const HEIGHT = canvas.height; // 600
 const TARGET_FPS = 60;
 const FIXED_DT = 1 / TARGET_FPS;
 const MAX_FRAME_DT = 0.05; // Clamp spikes (e.g., tab switch) to prevent tunneling
-const MAX_LEVELS = 3;
+const MAX_LEVELS = 2;
+const LEVEL_2_TIME_LIMIT = 55; // Tight countdown timer (seconds)
 
 const GameState = Object.freeze({
   MENU: "menu",
@@ -207,9 +208,11 @@ function createInitialState(level = 1) {
       pulsePhase: 0,
       caught: false,
     },
-    safeStopsGoal: isTraining ? 1 : 1 + level,
+    safeStopsGoal: isTraining ? 1 : 3,
     safeStopsCleared: 0,
     unsafeStopsHit: 0,
+    timeRemaining: level === 2 ? LEVEL_2_TIME_LIMIT : null,
+    maxTime: level === 2 ? LEVEL_2_TIME_LIMIT : null,
     loseReason: null,
     winDelay: 0,
     clickRipple: null,
@@ -599,10 +602,15 @@ function updateShadowEntity(dt, activeBay) {
   const speedRatio = bus.maxSpeed > 0 ? bus.speed / bus.maxSpeed : 1;
 
   if (!inSafeBay && !state.isTraining) {
+    // Level 2 has a faster, more relentless pursuer
+    const lvl2Mult = state.level >= 2 ? 1.65 : 1;
     if (speedRatio < 0.85) {
       const slowFactor = (0.85 - speedRatio) / 0.85; // 0 -> 1 as bus nears full stop
-      const creepRate = 0.032 + slowFactor * 0.115;
+      const creepRate = (0.032 + slowFactor * 0.115) * lvl2Mult;
       ent.proximity += creepRate * dt;
+    } else if (state.level >= 2) {
+      // Gentle constant pressure even while cruising on Level 2
+      ent.proximity += 0.011 * dt;
     } else {
       // Gently fall back when cruising at full speed
       ent.proximity -= 0.018 * dt;
@@ -618,7 +626,7 @@ function updateShadowEntity(dt, activeBay) {
   for (const bay of state.ambient.busStops) {
     if (bay.isSafe && !bay.resolved && !bay.missed && bay.x + STOP_BAY_WIDTH < busRearX - 18) {
       bay.missed = true;
-      ent.proximity += state.isTraining ? 0.14 : 0.16;
+      ent.proximity += state.isTraining ? 0.14 : state.level >= 2 ? 0.21 : 0.16;
       ent.surgeTimer = 0.7;
       state.screenShake = Math.max(state.screenShake, 7);
       showNotice(
@@ -801,6 +809,19 @@ function updatePlaying(dt) {
   updateShadowEntity(dt, activeBay);
   if (state.mode !== GameState.PLAYING) {
     return;
+  }
+
+  // Level 2 countdown timer for tighter timing
+  if (state.timeRemaining !== null && state.winDelay <= 0) {
+    state.timeRemaining = Math.max(0, state.timeRemaining - dt);
+    if (state.timeRemaining <= 0) {
+      state.loseReason = "timeout";
+      state.flashAlpha = 0.65;
+      state.screenShake = 16;
+      showNotice("TIME EXPIRED  •  THE NIGHT CONSUMED THE BUS", "#f87171", 2.2);
+      setState(GameState.LOSE);
+      return;
+    }
   }
 
   // Smooth level win delay after completing all safe stops
@@ -1870,14 +1891,23 @@ function drawHUD() {
   ctx.fillText(`SAFETY ${state.bus.safetyStatus.toUpperCase()}`, 418, 66);
 
   ctx.textAlign = "right";
-  ctx.fillStyle = "rgba(180, 195, 218, 0.72)";
-  ctx.fillText(
-    state.isTraining
-      ? `TRAINING MODE  •  ${fpsDisplay} FPS`
-      : `${Math.ceil(state.distanceRemaining)}m  •  ${fpsDisplay} FPS`,
-    WIDTH - 20,
-    66
-  );
+  if (state.timeRemaining !== null) {
+    const secs = Math.ceil(state.timeRemaining);
+    const mm = String(Math.floor(secs / 60)).padStart(2, "0");
+    const ss = String(secs % 60).padStart(2, "0");
+    const pulse = secs <= 10 ? (Math.sin(state.totalTime * 10) > 0 ? "#ef4444" : "#fca5a5") : secs <= 20 ? "#fbbf24" : "#e2e8f0";
+    ctx.fillStyle = pulse;
+    ctx.fillText(`TIME ${mm}:${ss}  •  ${fpsDisplay} FPS`, WIDTH - 20, 66);
+  } else {
+    ctx.fillStyle = "rgba(180, 195, 218, 0.72)";
+    ctx.fillText(
+      state.isTraining
+        ? `TRAINING MODE  •  ${fpsDisplay} FPS`
+        : `${Math.ceil(state.distanceRemaining)}m  •  ${fpsDisplay} FPS`,
+      WIDTH - 20,
+      66
+    );
+  }
 
   // Floating feedback notice below the telemetry strip (or training prompt when idle)
   if (state.notice) {
@@ -2158,6 +2188,107 @@ function drawEndOverlay(title, subtitle, accentColor, titleColor, shadowColor) {
   return { px, py, panelW, panelH };
 }
 
+function drawFinalVictoryOverlay() {
+  // Subtle warm dawn glow breaking along the horizon behind the victorious screen
+  const dawn = ctx.createRadialGradient(WIDTH / 2, HORIZON_Y + 30, 30, WIDTH / 2, HORIZON_Y + 30, 560);
+  dawn.addColorStop(0, "rgba(251, 191, 36, 0.28)");
+  dawn.addColorStop(0.45, "rgba(217, 119, 6, 0.14)");
+  dawn.addColorStop(1, "rgba(3, 5, 10, 0.82)");
+  ctx.fillStyle = dawn;
+  ctx.fillRect(0, 0, WIDTH, HEIGHT);
+
+  const panelW = 580;
+  const panelH = 310;
+  const px = (WIDTH - panelW) / 2;
+  const py = 74;
+
+  ctx.save();
+  ctx.fillStyle = "rgba(10, 12, 18, 0.88)";
+  ctx.strokeStyle = "rgba(251, 191, 36, 0.42)";
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.roundRect(px, py, panelW, panelH, 10);
+  ctx.fill();
+  ctx.stroke();
+
+  // Gold top accent bar
+  const barGrad = ctx.createLinearGradient(px + 60, py, px + panelW - 60, py);
+  barGrad.addColorStop(0, "rgba(251, 191, 36, 0)");
+  barGrad.addColorStop(0.5, "rgba(251, 191, 36, 0.92)");
+  barGrad.addColorStop(1, "rgba(251, 191, 36, 0)");
+  ctx.fillStyle = barGrad;
+  ctx.fillRect(px + 60, py, panelW - 120, 2.5);
+
+  // Celebratory badge
+  ctx.font = 'bold 11px "Courier New", Courier, monospace';
+  const badgeLabel = "DAWN REACHED  •  SURVIVED";
+  const badgeW = ctx.measureText(badgeLabel).width + 30;
+  ctx.fillStyle = "rgba(62, 42, 10, 0.85)";
+  ctx.strokeStyle = "rgba(251, 191, 36, 0.78)";
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.roundRect(WIDTH / 2 - badgeW / 2, py + 24, badgeW, 24, 12);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = "#fde68a";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(badgeLabel, WIDTH / 2, py + 36.5);
+
+  // Title
+  ctx.font = 'bold 50px "Courier New", Courier, monospace';
+  ctx.fillStyle = "#fef3c7";
+  ctx.shadowColor = "rgba(245, 158, 11, 0.8)";
+  ctx.shadowBlur = 24;
+  ctx.fillText("FINAL VICTORY", WIDTH / 2, py + 88);
+
+  // Subtitle
+  ctx.shadowBlur = 0;
+  ctx.font = '14px "Courier New", Courier, monospace';
+  ctx.fillStyle = "rgba(226, 232, 240, 0.85)";
+  ctx.fillText(
+    "You outran the shadow and reached dawn safely.",
+    WIDTH / 2,
+    py + 128
+  );
+
+  // Divider
+  ctx.fillStyle = "rgba(251, 191, 36, 0.2)";
+  ctx.fillRect(px + 54, py + 150, panelW - 108, 1);
+
+  // Stats grid
+  const timeLeftStr =
+    state.timeRemaining !== null
+      ? `${String(Math.floor(Math.ceil(state.timeRemaining) / 60)).padStart(2, "0")}:${String(
+          Math.ceil(state.timeRemaining) % 60
+        ).padStart(2, "0")}`
+      : "--:--";
+
+  const stats = [
+    { label: "FINAL SCORE", value: String(state.score).padStart(5, "0") },
+    { label: "SAFE STOPS", value: `${state.safeStopsCleared}/${state.safeStopsGoal}` },
+    { label: "TIME LEFT", value: timeLeftStr },
+    { label: "UNSAFE STOPS", value: String(state.unsafeStopsHit) },
+  ];
+  const colW = (panelW - 80) / stats.length;
+  stats.forEach((item, i) => {
+    const cx = px + 40 + colW * (i + 0.5);
+    ctx.font = 'bold 10px "Courier New", Courier, monospace';
+    ctx.fillStyle = "rgba(253, 230, 138, 0.72)";
+    ctx.fillText(item.label, cx, py + 178);
+    ctx.font = 'bold 20px "Courier New", Courier, monospace';
+    ctx.fillStyle = "#fffbeb";
+    ctx.fillText(item.value, cx, py + 204);
+  });
+
+  ctx.restore();
+
+  drawButton("PLAY AGAIN (ENTER)", WIDTH / 2 - 148, py + 266, 214, 42, startNewGame, "#d97706");
+  drawButton("RESTART LVL 2 (R)", WIDTH / 2 + 54, py + 266, 166, 42, retryCurrentLevel, "#64748b");
+  drawButton("MENU", WIDTH / 2 + 198, py + 266, 98, 42, returnToMenu, "#475569");
+}
+
 function drawStateOverlay() {
   activeButtons = [];
 
@@ -2166,7 +2297,7 @@ function drawStateOverlay() {
   } else if (state.mode === GameState.WIN) {
     const { py } = drawEndOverlay(
       `LEVEL ${state.level} CLEARED`,
-      "All safe stops completed. Ready for the next stretch.",
+      "All safe stops completed. Brace yourself for the darker stretch.",
       "#34d399",
       "rgba(209, 250, 229, 0.98)",
       "rgba(16, 185, 129, 0.75)"
@@ -2175,19 +2306,12 @@ function drawStateOverlay() {
     drawButton("RESTART (R)", WIDTH / 2 + 52, py + 224, 146, 42, handleInstantRestart, "#64748b");
     drawButton("MENU", WIDTH / 2 + 188, py + 224, 98, 42, returnToMenu, "#475569");
   } else if (state.mode === GameState.FINAL_WIN) {
-    const { py } = drawEndOverlay(
-      "ROUTE COMPLETE",
-      "All safe stops across the night cleared. You escaped!",
-      "#fbbf24",
-      "rgba(254, 243, 199, 0.98)",
-      "rgba(217, 119, 6, 0.78)"
-    );
-    drawButton("PLAY AGAIN (ENTER)", WIDTH / 2 - 135, py + 224, 210, 42, startNewGame, "#d97706");
-    drawButton("RESTART (R)", WIDTH / 2 + 56, py + 224, 144, 42, handleInstantRestart, "#64748b");
-    drawButton("MENU", WIDTH / 2 + 188, py + 224, 96, 42, returnToMenu, "#475569");
+    drawFinalVictoryOverlay();
   } else if (state.mode === GameState.LOSE) {
     const loseSub =
-      state.loseReason === "caught"
+      state.loseReason === "timeout"
+        ? "Time ran out before all safe stops were cleared."
+        : state.loseReason === "caught"
         ? "The shadowy pursuer caught your bus."
         : "Your bus hull was destroyed on the highway.";
     const { py } = drawEndOverlay(
@@ -2213,16 +2337,23 @@ function drawStateOverlay() {
 }
 
 function drawVignette() {
+  const isDarker = state.level >= 2 && state.mode === GameState.PLAYING;
+  if (isDarker) {
+    // Deeper midnight-crimson atmosphere wash for Level 2
+    ctx.fillStyle = "rgba(3, 2, 8, 0.28)";
+    ctx.fillRect(0, 0, WIDTH, HEIGHT);
+  }
+
   const vignette = ctx.createRadialGradient(
     WIDTH / 2,
     HEIGHT / 2,
-    HEIGHT * 0.3,
+    isDarker ? HEIGHT * 0.21 : HEIGHT * 0.3,
     WIDTH / 2,
     HEIGHT / 2,
-    WIDTH * 0.64
+    isDarker ? WIDTH * 0.56 : WIDTH * 0.64
   );
   vignette.addColorStop(0, "rgba(0, 0, 0, 0)");
-  vignette.addColorStop(1, "rgba(0, 0, 0, 0.74)");
+  vignette.addColorStop(1, isDarker ? "rgba(0, 0, 0, 0.88)" : "rgba(0, 0, 0, 0.74)");
 
   ctx.fillStyle = vignette;
   ctx.fillRect(0, 0, WIDTH, HEIGHT);
