@@ -178,6 +178,7 @@ function createInitialState(level = 1) {
       pulsePhase: 0,
       caught: false,
     },
+    safeStopsGoal: 1 + level,
     safeStopsCleared: 0,
     unsafeStopsHit: 0,
     clickRipple: null,
@@ -1626,21 +1627,128 @@ function drawParticles() {
 function drawHUD() {
   activeButtons = [];
   ctx.save();
-  ctx.font = '14px "Courier New", Courier, monospace';
-  ctx.textBaseline = "top";
+
+  // Clean dark translucent top HUD bar
+  const hudH = 56;
+  ctx.fillStyle = "rgba(5, 8, 15, 0.86)";
+  ctx.fillRect(0, 0, WIDTH, hudH);
+  ctx.fillStyle = "rgba(120, 140, 172, 0.24)";
+  ctx.fillRect(0, hudH - 1, WIDTH, 1);
+
+  const labelFont = 'bold 10px "Courier New", Courier, monospace';
+  const valueFont = 'bold 16px "Courier New", Courier, monospace';
+
+  // Helper to draw a crisp top-bar stat block
+  function drawStatBlock(label, value, x, valueColor = "#e2e8f0", align = "left") {
+    ctx.textAlign = align;
+    ctx.textBaseline = "top";
+    ctx.font = labelFont;
+    ctx.fillStyle = "rgba(148, 166, 194, 0.72)";
+    ctx.fillText(label, x, 10);
+    ctx.font = valueFont;
+    ctx.fillStyle = valueColor;
+    ctx.fillText(value, x, 26);
+  }
+
+  // 1. Level
+  drawStatBlock("LEVEL", `${state.level}/${MAX_LEVELS}`, 20, "#e2e8f0");
+
+  // 2. Score
+  drawStatBlock("SCORE", String(state.score).padStart(5, "0"), 126, "#f8fafc");
+
+  // 3. Safe stops remaining
+  const safeRemaining = Math.max(0, state.safeStopsGoal - state.safeStopsCleared);
+  const safeColor = safeRemaining === 0 ? "#6ee7b7" : "#a7f3d0";
+  drawStatBlock(
+    "SAFE STOPS LEFT",
+    `${safeRemaining}/${state.safeStopsGoal}`,
+    264,
+    safeColor
+  );
+
+  // Subtle vertical dividers
+  ctx.fillStyle = "rgba(148, 163, 184, 0.16)";
+  ctx.fillRect(108, 12, 1, 32);
+  ctx.fillRect(246, 12, 1, 32);
+  ctx.fillRect(422, 12, 1, 32);
+
+  // 4. Pursuer proximity bar
+  const p = Math.max(0, Math.min(1, state.entity.proximity));
+  const barX = 442;
+  const barW = 290;
+  const barY = 30;
+  const barH = 10;
 
   ctx.textAlign = "left";
-  ctx.fillStyle = "rgba(210, 222, 240, 0.88)";
-  ctx.fillText(`STOP ${state.level}/${MAX_LEVELS}`, 24, 18);
+  ctx.textBaseline = "top";
+  ctx.font = labelFont;
+  ctx.fillStyle = p > 0.72 ? "#fca5a5" : p > 0.48 ? "#fdba74" : "rgba(196, 181, 253, 0.85)";
+  ctx.fillText("PURSUER PROXIMITY", barX, 10);
+
+  ctx.textAlign = "right";
+  ctx.fillStyle = p > 0.72 ? "#f87171" : p > 0.48 ? "#fb923c" : "#cbd5e1";
+  ctx.fillText(`${Math.round(p * 100)}%`, barX + barW, 10);
+
+  // Bar track
+  ctx.fillStyle = "rgba(255, 255, 255, 0.09)";
+  ctx.beginPath();
+  ctx.roundRect(barX, barY, barW, barH, 5);
+  ctx.fill();
+
+  // Bar fill
+  if (p > 0.01) {
+    const fillW = Math.max(6, barW * p);
+    const fillColor = p > 0.75 ? "#ef4444" : p > 0.48 ? "#f97316" : "#8b5cf6";
+    ctx.fillStyle = fillColor;
+    if (p > 0.7) {
+      ctx.shadowColor = "rgba(239, 68, 68, 0.85)";
+      ctx.shadowBlur = 10;
+    }
+    ctx.beginPath();
+    ctx.roundRect(barX, barY, fillW, barH, 5);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+  }
+
+  // 5. Visible clickable RESTART button
+  const btnW = 148;
+  const btnH = 34;
+  const btnX = WIDTH - 20 - btnW;
+  const btnY = (hudH - btnH) / 2;
+  const restartHovered =
+    pointerPos.x >= btnX &&
+    pointerPos.x <= btnX + btnW &&
+    pointerPos.y >= btnY &&
+    pointerPos.y <= btnY + btnH;
+
+  ctx.fillStyle = restartHovered ? "rgba(184, 53, 63, 0.34)" : "rgba(32, 16, 22, 0.9)";
+  ctx.strokeStyle = restartHovered ? "#f87171" : "rgba(184, 53, 63, 0.82)";
+  ctx.lineWidth = restartHovered ? 1.8 : 1.3;
+  ctx.beginPath();
+  ctx.roundRect(btnX, btnY, btnW, btnH, 5);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.font = 'bold 13px "Courier New", Courier, monospace';
+  ctx.fillStyle = restartHovered ? "#ffffff" : "#f1f5f9";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText("↻ RESTART (R)", btnX + btnW / 2, btnY + btnH / 2 + 0.5);
+
+  activeButtons.push({ x: btnX, y: btnY, w: btnW, h: btnH, onClick: handleInstantRestart });
+
+  // Secondary compact telemetry strip just below the top bar
+  ctx.font = '12px "Courier New", Courier, monospace';
+  ctx.textBaseline = "top";
+  ctx.textAlign = "left";
 
   const hearts = "■".repeat(state.bus.health) + "□".repeat(state.bus.maxHealth - state.bus.health);
   ctx.fillStyle = state.bus.health === 1 ? "#ef4444" : "#d9777f";
-  ctx.fillText(`HULL ${hearts}`, 24, 40);
+  ctx.fillText(`HULL ${hearts}`, 20, 66);
 
-  // Custom state variables readout: speed, stopState, safetyStatus
   const kmh = Math.round(state.bus.speed * 0.28);
-  ctx.fillStyle = "rgba(195, 210, 232, 0.85)";
-  ctx.fillText(`SPEED ${kmh} KM/H`, 24, 62);
+  ctx.fillStyle = "rgba(195, 210, 232, 0.82)";
+  ctx.fillText(`SPEED ${kmh} KM/H`, 126, 66);
 
   const stopLabel = state.bus.stopState.replace("-", " ").toUpperCase();
   const stopColors = {
@@ -1650,7 +1758,7 @@ function drawHUD() {
     [StopState.IN_BAY]: "#6ee7b7",
   };
   ctx.fillStyle = stopColors[state.bus.stopState] || "#cbd5e1";
-  ctx.fillText(`STATE ${stopLabel}`, 24, 84);
+  ctx.fillText(`STATE ${stopLabel}`, 264, 66);
 
   const safetyColors = {
     [SafetyStatus.SAFE]: "#6ee7b7",
@@ -1659,53 +1767,27 @@ function drawHUD() {
     [SafetyStatus.CRITICAL]: "#f87171",
   };
   ctx.fillStyle = safetyColors[state.bus.safetyStatus] || "#cbd5e1";
-  ctx.fillText(`SAFETY ${state.bus.safetyStatus.toUpperCase()}`, 24, 106);
+  ctx.fillText(`SAFETY ${state.bus.safetyStatus.toUpperCase()}`, 418, 66);
 
-  const progress = 1 - state.distanceRemaining / state.targetDistance;
-  const barW = 260;
-  const barX = (WIDTH - barW) / 2;
-  ctx.fillStyle = "rgba(255, 255, 255, 0.1)";
-  ctx.fillRect(barX, 24, barW, 8);
-  ctx.fillStyle = "#c8d4e6";
-  ctx.fillRect(barX, 24, barW * Math.max(0, Math.min(1, progress)), 8);
-
-  ctx.textAlign = "center";
+  ctx.textAlign = "right";
   ctx.fillStyle = "rgba(180, 195, 218, 0.72)";
-  ctx.fillText(`${Math.ceil(state.distanceRemaining)}m`, WIDTH / 2, 38);
+  ctx.fillText(`${Math.ceil(state.distanceRemaining)}m  •  ${fpsDisplay} FPS`, WIDTH - 20, 66);
 
+  // Floating feedback notice below the telemetry strip
   if (state.notice) {
     const alpha = Math.min(1, state.notice.life / (state.notice.maxLife * 0.45));
     ctx.save();
     ctx.globalAlpha = Math.max(0, alpha);
-    ctx.font = 'bold 16px "Courier New", Courier, monospace';
+    ctx.textAlign = "center";
+    ctx.font = 'bold 15px "Courier New", Courier, monospace';
     ctx.fillStyle = state.notice.color;
     ctx.shadowColor = "rgba(0, 0, 0, 0.9)";
     ctx.shadowBlur = 10;
-    ctx.fillText(state.notice.text, WIDTH / 2, 74);
+    ctx.fillText(state.notice.text, WIDTH / 2, 102);
     ctx.restore();
   }
 
-  ctx.textAlign = "right";
-  ctx.fillStyle = "rgba(210, 222, 240, 0.88)";
-  ctx.fillText(`SCORE ${state.score}`, WIDTH - 24, 18);
-
-  ctx.fillStyle = "rgba(140, 160, 190, 0.6)";
-  ctx.fillText(`${fpsDisplay} FPS`, WIDTH - 24, 40);
-
-  // Compact shadow entity proximity meter
-  const threatW = 104;
-  const threatX = WIDTH - 24 - threatW;
-  const threatY = 66;
-  const p = state.entity.proximity;
-  ctx.fillStyle = "rgba(180, 120, 130, 0.72)";
-  ctx.font = '11px "Courier New", Courier, monospace';
-  ctx.fillText("SHADOW", WIDTH - 24, threatY - 14);
-
-  ctx.fillStyle = "rgba(255, 255, 255, 0.1)";
-  ctx.fillRect(threatX, threatY, threatW, 6);
-  ctx.fillStyle = p > 0.72 ? "#ef4444" : p > 0.45 ? "#fb923c" : "#a78bfa";
-  ctx.fillRect(threatX, threatY, threatW * Math.max(0, Math.min(1, p)), 6);
-
+  // Bottom compact key hint
   ctx.textAlign = "center";
   ctx.font = '12px "Courier New", Courier, monospace';
   ctx.fillStyle = "rgba(155, 172, 198, 0.52)";
@@ -1715,6 +1797,9 @@ function drawHUD() {
     HEIGHT - 22
   );
   ctx.restore();
+
+  // Pointer feedback when hovering the RESTART button
+  canvas.style.cursor = restartHovered ? "pointer" : "crosshair";
 }
 
 function drawButton(label, cx, cy, w, h, onClick, accentColor = "#b8353f") {
@@ -1980,7 +2065,6 @@ function render() {
   ctx.restore();
 
   if (state.mode === GameState.PLAYING) {
-    canvas.style.cursor = "crosshair";
     drawHUD();
   } else {
     drawStateOverlay();
