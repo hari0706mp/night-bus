@@ -124,15 +124,19 @@ function createInitialState(level = 1) {
     bus: {
       x: 205,
       y: getLaneCenterY(1),
+      targetY: null,
       width: 118,
       height: 38,
       vx: 0,
       vy: 0,
+      currentSpeed: 260 + (level - 1) * 55,
+      isStopped: false,
       maxHealth: 3,
       health: 3,
       invulnTimer: 0,
       headlightFlicker: 1,
     },
+    clickRipple: null,
     hazards: [],
     particles: [],
     ambient: createAmbientEntities(),
@@ -144,6 +148,7 @@ let state = createInitialState(1);
 // Input tracking (separated into held keys and one-shot edge triggers)
 const keysHeld = new Set();
 const keysJustPressed = new Set();
+const pointerPos = { x: -1, y: -1 };
 
 // Loop timing state
 let rafId = null;
@@ -251,17 +256,89 @@ window.addEventListener("blur", () => {
   clearTransientInput();
 });
 
-canvas.addEventListener("click", (event) => {
+function getCanvasPointerCoords(event) {
   const rect = canvas.getBoundingClientRect();
-  const scaleX = WIDTH / rect.width;
-  const scaleY = HEIGHT / rect.height;
-  const mx = (event.clientX - rect.left) * scaleX;
-  const my = (event.clientY - rect.top) * scaleY;
+  if (rect.width === 0 || rect.height === 0) {
+    return { x: 0, y: 0 };
+  }
+  const style = window.getComputedStyle(canvas);
+  const borderLeft = parseFloat(style.borderLeftWidth) || 0;
+  const borderTop = parseFloat(style.borderTopWidth) || 0;
+  const borderRight = parseFloat(style.borderRightWidth) || 0;
+  const borderBottom = parseFloat(style.borderBottomWidth) || 0;
+
+  const contentWidth = rect.width - borderLeft - borderRight;
+  const contentHeight = rect.height - borderTop - borderBottom;
+  if (contentWidth <= 0 || contentHeight <= 0) {
+    return { x: 0, y: 0 };
+  }
+
+  const x = ((event.clientX - rect.left - borderLeft) / contentWidth) * WIDTH;
+  const y = ((event.clientY - rect.top - borderTop) / contentHeight) * HEIGHT;
+
+  return {
+    x: Math.max(0, Math.min(WIDTH, x)),
+    y: Math.max(0, Math.min(HEIGHT, y)),
+  };
+}
+
+function toggleBusStop() {
+  state.bus.isStopped = !state.bus.isStopped;
+  state.bus.targetY = null;
+}
+
+function handleInstantRestart() {
+  if (state.mode === GameState.FINAL_WIN) {
+    startNewGame();
+  } else {
+    retryCurrentLevel();
+  }
+}
+
+canvas.addEventListener("mousemove", (event) => {
+  const pos = getCanvasPointerCoords(event);
+  pointerPos.x = pos.x;
+  pointerPos.y = pos.y;
+});
+
+canvas.addEventListener("mouseleave", () => {
+  pointerPos.x = -1;
+  pointerPos.y = -1;
+});
+
+canvas.addEventListener("click", (event) => {
+  const { x: mx, y: my } = getCanvasPointerCoords(event);
+  pointerPos.x = mx;
+  pointerPos.y = my;
 
   for (const btn of activeButtons) {
     if (mx >= btn.x && mx <= btn.x + btn.w && my >= btn.y && my <= btn.y + btn.h) {
       btn.onClick();
-      break;
+      return;
+    }
+  }
+
+  if (state.mode === GameState.PLAYING) {
+    const bus = state.bus;
+    state.clickRipple = { x: mx, y: my, life: 0.45, maxLife: 0.45 };
+
+    // Clicking on the bus toggles stop / go
+    const onBus =
+      mx >= bus.x - bus.width / 2 - 8 &&
+      mx <= bus.x + bus.width / 2 + 8 &&
+      my >= bus.y - bus.height / 2 - 8 &&
+      my <= bus.y + bus.height / 2 + 8;
+
+    if (onBus) {
+      toggleBusStop();
+      return;
+    }
+
+    // Clicking on the road smoothly steers bus to that lane/Y coordinate
+    if (my >= ROAD_TOP - STOP_BAY_DEPTH && my <= ROAD_BOTTOM) {
+      const minY = ROAD_TOP + bus.height / 2 + 6;
+      const maxY = ROAD_BOTTOM - bus.height / 2 - 6;
+      bus.targetY = Math.max(minY, Math.min(maxY, my));
     }
   }
 });
@@ -379,28 +456,40 @@ function updatePlaying(dt) {
     return;
   }
 
+  if (keysJustPressed.has("KeyR")) {
+    handleInstantRestart();
+    return;
+  }
+
+  if (keysJustPressed.has("Space") || keysJustPressed.has("Enter")) {
+    toggleBusStop();
+  }
+
   const bus = state.bus;
 
-  // Player movement
-  let moveX = 0;
+  // Vertical steering (W/S or ArrowUp/ArrowDown overrides mouse target)
   let moveY = 0;
   if (keysHeld.has("KeyW") || keysHeld.has("ArrowUp")) moveY -= 1;
   if (keysHeld.has("KeyS") || keysHeld.has("ArrowDown")) moveY += 1;
-  if (keysHeld.has("KeyA") || keysHeld.has("ArrowLeft")) moveX -= 1;
-  if (keysHeld.has("KeyD") || keysHeld.has("ArrowRight")) moveX += 1;
 
-  if (moveX !== 0 && moveY !== 0) {
-    const inv = 1 / Math.SQRT2;
-    moveX *= inv;
-    moveY *= inv;
+  const verticalSpeed = 230;
+  if (moveY !== 0) {
+    bus.targetY = null;
+    bus.vy = moveY * verticalSpeed;
+  } else if (bus.targetY !== null) {
+    const diff = bus.targetY - bus.y;
+    if (Math.abs(diff) <= 3) {
+      bus.y = bus.targetY;
+      bus.vy = 0;
+      bus.targetY = null;
+    } else {
+      bus.vy = Math.sign(diff) * Math.min(verticalSpeed, Math.abs(diff) * 8);
+    }
+  } else {
+    bus.vy = 0;
   }
 
-  const lateralSpeed = 240;
-  const verticalSpeed = 215;
-  bus.vx = moveX * lateralSpeed;
-  bus.vy = moveY * verticalSpeed;
-
-  bus.x = Math.max(92, Math.min(WIDTH * 0.58, bus.x + bus.vx * dt));
+  bus.vx = 0;
   bus.y = Math.max(
     ROAD_TOP + bus.height / 2 + 6,
     Math.min(ROAD_BOTTOM - bus.height / 2 - 6, bus.y + bus.vy * dt)
@@ -414,25 +503,49 @@ function updatePlaying(dt) {
     bus.invulnTimer = Math.max(0, bus.invulnTimer - dt);
   }
 
-  // Forward travel speed
-  const driveSpeed = state.baseSpeed + (moveX > 0 ? 75 : moveX < 0 ? -60 : 0);
+  // Smooth acceleration / braking for stop control
+  const targetSpeed = bus.isStopped ? 0 : state.baseSpeed;
+  const accelRate = bus.isStopped ? 520 : 340;
+  if (bus.currentSpeed < targetSpeed) {
+    bus.currentSpeed = Math.min(targetSpeed, bus.currentSpeed + accelRate * dt);
+  } else if (bus.currentSpeed > targetSpeed) {
+    bus.currentSpeed = Math.max(targetSpeed, bus.currentSpeed - accelRate * dt);
+  }
+
+  const driveSpeed = bus.currentSpeed;
   state.distanceRemaining = Math.max(0, state.distanceRemaining - driveSpeed * dt);
-  state.score += Math.round(driveSpeed * dt * 0.25);
+  if (driveSpeed > 5) {
+    state.score += Math.round(driveSpeed * dt * 0.25);
+  }
 
   updateHighwayWorld(dt, driveSpeed);
 
-  // Spawn hazards until right before the stop
-  state.spawnTimer -= dt;
-  if (state.spawnTimer <= 0 && state.distanceRemaining > 260) {
-    spawnHazard();
-    const minInterval = Math.max(0.55, 1.25 - (state.level - 1) * 0.22);
-    state.spawnTimer = minInterval + Math.random() * 0.55;
+  // Click ripple decay
+  if (state.clickRipple) {
+    state.clickRipple.life -= dt;
+    if (state.clickRipple.life <= 0) {
+      state.clickRipple = null;
+    }
+  }
+
+  // Spawn hazards while moving and before the stop
+  if (driveSpeed > 25) {
+    state.spawnTimer -= dt;
+    if (state.spawnTimer <= 0 && state.distanceRemaining > 260) {
+      spawnHazard();
+      const minInterval = Math.max(0.55, 1.25 - (state.level - 1) * 0.22);
+      state.spawnTimer = minInterval + Math.random() * 0.55;
+    }
   }
 
   // Update hazards & collisions
   for (let i = state.hazards.length - 1; i >= 0; i--) {
     const hazard = state.hazards[i];
-    hazard.x -= hazard.speed * dt;
+    const hazardSpeed =
+      hazard.type === "phantom"
+        ? Math.max(95, driveSpeed * 1.18)
+        : driveSpeed;
+    hazard.x -= hazardSpeed * dt;
     hazard.pulsePhase += dt * 4.5;
 
     if (hazard.x + hazard.width < -60) {
@@ -486,6 +599,17 @@ function updatePlaying(dt) {
 function update(dt) {
   state.totalTime += dt;
   state.stateTime += dt;
+
+  // Global instant restart hotkey across end states
+  if (
+    state.mode !== GameState.MENU &&
+    state.mode !== GameState.PLAYING &&
+    keysJustPressed.has("KeyR")
+  ) {
+    handleInstantRestart();
+    clearTransientInput();
+    return;
+  }
 
   switch (state.mode) {
     case GameState.MENU:
@@ -955,16 +1079,39 @@ function drawBus() {
   ctx.fillStyle = "#192231";
   ctx.fillRect(bus.x + bus.width / 2 - 14, bus.y - bus.height / 2 + 4, 10, bus.height - 8);
 
-  // Tail lights & headlights
-  ctx.fillStyle = "#d12c38";
+  // Tail lights & brake glow
+  if (bus.isStopped) {
+    ctx.shadowColor = "rgba(255, 50, 62, 0.9)";
+    ctx.shadowBlur = 16;
+    ctx.fillStyle = "#ff4452";
+  } else {
+    ctx.fillStyle = "#d12c38";
+  }
   ctx.fillRect(bus.x - bus.width / 2 - 2, bus.y - 12, 3, 7);
   ctx.fillRect(bus.x - bus.width / 2 - 2, bus.y + 5, 3, 7);
+  ctx.shadowBlur = 0;
 
   ctx.fillStyle = "#fff1c2";
   ctx.fillRect(bus.x + bus.width / 2 - 1, bus.y - 12, 3, 6);
   ctx.fillRect(bus.x + bus.width / 2 - 1, bus.y + 6, 3, 6);
 
   ctx.globalAlpha = 1;
+}
+
+function drawClickRipple() {
+  const ripple = state.clickRipple;
+  if (!ripple) return;
+  const progress = 1 - ripple.life / ripple.maxLife;
+  const radius = 6 + progress * 22;
+  const alpha = (1 - progress) * 0.65;
+
+  ctx.save();
+  ctx.strokeStyle = `rgba(235, 210, 145, ${alpha})`;
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.arc(ripple.x, ripple.y, radius, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
 }
 
 function drawHazards() {
@@ -1005,6 +1152,7 @@ function drawParticles() {
 }
 
 function drawHUD() {
+  activeButtons = [];
   ctx.save();
   ctx.font = '14px "Courier New", Courier, monospace';
   ctx.textBaseline = "top";
@@ -1016,6 +1164,11 @@ function drawHUD() {
   const hearts = "■".repeat(state.bus.health) + "□".repeat(state.bus.maxHealth - state.bus.health);
   ctx.fillStyle = state.bus.health === 1 ? "#ef4444" : "#d9777f";
   ctx.fillText(`HULL ${hearts}`, 24, 40);
+
+  if (state.bus.isStopped) {
+    ctx.fillStyle = "#f87171";
+    ctx.fillText("STOPPED", 24, 62);
+  }
 
   const progress = 1 - state.distanceRemaining / state.targetDistance;
   const barW = 260;
@@ -1038,24 +1191,33 @@ function drawHUD() {
 
   ctx.textAlign = "center";
   ctx.font = '12px "Courier New", Courier, monospace';
-  ctx.fillStyle = "rgba(145, 160, 185, 0.45)";
-  ctx.fillText("WASD / ARROWS to drive  •  ESC menu", WIDTH / 2, HEIGHT - 22);
+  ctx.fillStyle = "rgba(155, 172, 198, 0.52)";
+  ctx.fillText(
+    "W/S or ↑/↓ steer  •  SPACE/ENTER stop  •  R restart  •  CLICK lane/bus  •  ESC menu",
+    WIDTH / 2,
+    HEIGHT - 22
+  );
   ctx.restore();
 }
 
 function drawButton(label, cx, cy, w, h, onClick, accentColor = "#b8353f") {
   const x = cx - w / 2;
   const y = cy - h / 2;
+  const hovered =
+    pointerPos.x >= x &&
+    pointerPos.x <= x + w &&
+    pointerPos.y >= y &&
+    pointerPos.y <= y + h;
 
   ctx.save();
-  ctx.fillStyle = "rgba(14, 20, 32, 0.9)";
+  ctx.fillStyle = hovered ? "rgba(26, 36, 56, 0.96)" : "rgba(14, 20, 32, 0.9)";
   ctx.strokeStyle = accentColor;
-  ctx.lineWidth = 1.5;
+  ctx.lineWidth = hovered ? 2.2 : 1.5;
   ctx.fillRect(x, y, w, h);
   ctx.strokeRect(x, y, w, h);
 
   ctx.font = 'bold 16px "Courier New", Courier, monospace';
-  ctx.fillStyle = "#e2e8f0";
+  ctx.fillStyle = hovered ? "#ffffff" : "#e2e8f0";
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.fillText(label, cx, cy);
@@ -1161,6 +1323,7 @@ function render() {
   drawGuardrailsAndLaneMarkings();
   drawHazards();
   drawBus();
+  drawClickRipple();
   drawParticles();
   drawStreetlamps();
   drawRoadFog();
