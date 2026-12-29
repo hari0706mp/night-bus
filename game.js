@@ -174,9 +174,12 @@ function createInitialState(level = 1) {
       x: 18,
       y: getLaneCenterY(1),
       surgeTimer: 0,
+      repelTimer: 0,
       pulsePhase: 0,
       caught: false,
     },
+    safeStopsCleared: 0,
+    unsafeStopsHit: 0,
     clickRipple: null,
     notice: null,
     hazards: [],
@@ -553,6 +556,7 @@ function updateShadowEntity(dt, activeBay) {
 
   ent.pulsePhase += dt * (2.6 + ent.proximity * 4.2);
   ent.surgeTimer = Math.max(0, ent.surgeTimer - dt);
+  ent.repelTimer = Math.max(0, ent.repelTimer - dt);
 
   // Follow behind the bus smoothly
   const targetY = bus.y + Math.sin(ent.pulsePhase * 0.7) * 5;
@@ -590,8 +594,9 @@ function updateShadowEntity(dt, activeBay) {
   // Map proximity (0..1) to horizontal position behind the bus
   const farX = -32;
   const closeX = busRearX - 4;
-  const surgeBoost = ent.surgeTimer > 0 ? Math.sin(ent.surgeTimer * 18) * 6 : 0;
-  ent.x = farX + (closeX - farX) * ent.proximity + surgeBoost;
+  const surgeBoost = ent.surgeTimer > 0 ? Math.sin(ent.surgeTimer * 18) * 10 + 10 : 0;
+  const repelOffset = ent.repelTimer > 0 ? -Math.sin(ent.repelTimer * Math.PI * 1.4) * 18 : 0;
+  ent.x = farX + (closeX - farX) * ent.proximity + surgeBoost + repelOffset;
 
   // Entity catches the bus!
   if (ent.proximity >= 1 && !ent.caught) {
@@ -692,26 +697,29 @@ function updatePlaying(dt) {
     if (activeBay.dwellTimer >= 0.35) {
       activeBay.resolved = true;
       if (activeBay.isSafe) {
+        state.safeStopsCleared += 1;
         state.score += 150;
-        // Safe stop pushes the shadowy entity back
+        // Safe stop pushes the shadowy pursuer back
         state.entity.proximity = Math.max(0.06, state.entity.proximity - 0.24);
+        state.entity.repelTimer = 0.7;
         if (bus.health < bus.maxHealth) {
           bus.health += 1;
-          showNotice(`SAFE STOP S${activeBay.number}  +150  +1 HULL`, "#6ee7b7", 2.2);
+          showNotice(`SAFE STOP S${activeBay.number}  +150  +1 HULL  •  SHADOW PUSHED BACK`, "#6ee7b7", 2.3);
         } else {
-          showNotice(`SAFE STOP S${activeBay.number}  +150`, "#6ee7b7", 2.0);
+          showNotice(`SAFE STOP S${activeBay.number}  +150  •  SHADOW PUSHED BACK`, "#6ee7b7", 2.2);
         }
-        spawnSparks(bus.x, bus.y - 12, "#6ee7b7", 14);
+        spawnSparks(bus.x, bus.y - 12, "#6ee7b7", 16);
       } else {
+        state.unsafeStopsHit += 1;
         bus.health -= 1;
         bus.invulnTimer = 1.4;
-        // Unsafe stop makes the shadowy entity surge noticeably closer
-        state.entity.proximity = Math.min(1, state.entity.proximity + 0.24);
-        state.entity.surgeTimer = 0.9;
+        // Unsafe stop lets the shadowy pursuer surge forward
+        state.entity.proximity = Math.min(1, state.entity.proximity + 0.26);
+        state.entity.surgeTimer = 0.95;
         state.screenShake = 14;
         state.flashAlpha = 0.52;
         spawnSparks(bus.x, bus.y - 10, "#ef4444", 22);
-        showNotice(`UNSAFE STOP S${activeBay.number}!  -1 HULL`, "#f87171", 2.2);
+        showNotice(`UNSAFE STOP S${activeBay.number}!  -1 HULL  •  SHADOW SURGES FORWARD`, "#f87171", 2.3);
         if (bus.health <= 0 || state.entity.proximity >= 1) {
           setState(GameState.LOSE);
           return;
@@ -1091,9 +1099,21 @@ function drawBusStopBays() {
       ctx.fillText(bay.resolved ? "CLEARED" : "SAFE STOP", bx + STOP_BAY_WIDTH / 2, by + STOP_BAY_DEPTH * 0.56);
     } else {
       ctx.fillStyle = `rgba(220, 120, 125, ${0.28 + 0.2 * lightLevel})`;
-      ctx.fillText(bay.resolved ? "AVOIDED" : "BUS STOP", bx + STOP_BAY_WIDTH / 2, by + STOP_BAY_DEPTH * 0.56);
+      ctx.fillText(bay.resolved ? "UNSAFE!" : "BUS STOP", bx + STOP_BAY_WIDTH / 2, by + STOP_BAY_DEPTH * 0.56);
     }
     ctx.restore();
+
+    // Dwell progress bar inside bay while the bus stops to board/trigger it
+    if (!bay.resolved && bay.dwellTimer > 0) {
+      const pct = Math.min(1, bay.dwellTimer / 0.35);
+      const barW = STOP_BAY_WIDTH - 28;
+      const barX = bx + 14;
+      const barY = by + STOP_BAY_DEPTH - 8;
+      ctx.fillStyle = "rgba(0, 0, 0, 0.45)";
+      ctx.fillRect(barX, barY, barW, 4);
+      ctx.fillStyle = safe ? "#6ee7b7" : "#f87171";
+      ctx.fillRect(barX, barY, barW * pct, 4);
+    }
 
     // Light spill onto bay asphalt & top lane
     const shelterCx = bx + STOP_BAY_WIDTH * 0.48;
