@@ -58,34 +58,59 @@ function getLaneCenterY(laneIndex) {
 // ---------------------------------------------------------------------------
 // Static / Ambient Scene Assets (re-seeded safely on reset)
 // ---------------------------------------------------------------------------
-function createAmbientEntities() {
+function createAmbientEntities(level = 1) {
   const streetlamps = [];
   for (let x = 80; x < WIDTH + LAMP_SPACING * 2; x += LAMP_SPACING) {
     streetlamps.push({
       x,
       flickerPhase: Math.random() * Math.PI * 2,
-      flickerChance: Math.random() < 0.35,
+      flickerChance: level === 1 ? false : Math.random() < 0.35,
     });
   }
 
-  const busStops = [
-    {
-      x: 640,
-      number: 1,
-      isSafe: true,
-      resolved: false,
-      dwellTimer: 0,
-      flickerPhase: Math.random() * Math.PI * 2,
-    },
-    {
-      x: 640 + STOP_BAY_SPACING,
-      number: 2,
-      isSafe: false,
-      resolved: false,
-      dwellTimer: 0,
-      flickerPhase: Math.random() * Math.PI * 2,
-    },
-  ];
+  // Level 1 places both a clearly lit SAFE bay and a flickering UNSAFE bay on the same screen
+  const busStops =
+    level === 1
+      ? [
+          {
+            x: 390,
+            number: 1,
+            isSafe: true,
+            resolved: false,
+            missed: false,
+            dwellTimer: 0,
+            flickerPhase: 0,
+          },
+          {
+            x: 690,
+            number: 2,
+            isSafe: false,
+            resolved: false,
+            missed: false,
+            dwellTimer: 0,
+            flickerPhase: 1.4,
+          },
+        ]
+      : [
+          {
+            x: 640,
+            number: 1,
+            isSafe: true,
+            resolved: false,
+            missed: false,
+            dwellTimer: 0,
+            flickerPhase: Math.random() * Math.PI * 2,
+          },
+          {
+            x: 640 + STOP_BAY_SPACING,
+            number: 2,
+            isSafe: false,
+            resolved: false,
+            missed: false,
+            dwellTimer: 0,
+            flickerPhase: Math.random() * Math.PI * 2,
+          },
+        ];
 
   return {
     horizonFog: Array.from({ length: 10 }, (_, i) => ({
@@ -133,11 +158,15 @@ function createAmbientEntities() {
 // Reliable State Factory & Resets
 // ---------------------------------------------------------------------------
 function createInitialState(level = 1) {
-  const targetDistance = 1200 + (level - 1) * 450;
+  const isTraining = level === 1;
+  const targetDistance = isTraining ? 9999 : 1200 + (level - 1) * 450;
+  const baseSpeed = isTraining ? 118 : 260 + (level - 1) * 55;
 
   return {
     mode: GameState.MENU,
     level,
+    isTraining,
+    trainingWinDelay: 0,
     score: 0,
     totalTime: 0,
     stateTime: 0,
@@ -147,10 +176,10 @@ function createInitialState(level = 1) {
     flashAlpha: 0,
     distanceRemaining: targetDistance,
     targetDistance,
-    baseSpeed: 260 + (level - 1) * 55,
-    spawnTimer: 0.9,
+    baseSpeed,
+    spawnTimer: isTraining ? 99 : 0.9,
     bus: {
-      x: 205,
+      x: isTraining ? 185 : 205,
       y: getLaneCenterY(1),
       targetY: null,
       laneIndex: 1,
@@ -159,8 +188,8 @@ function createInitialState(level = 1) {
       height: 40,
       vx: 0,
       vy: 0,
-      speed: 260 + (level - 1) * 55,
-      maxSpeed: 260 + (level - 1) * 55,
+      speed: baseSpeed,
+      maxSpeed: baseSpeed,
       isStopped: false,
       stopState: StopState.MOVING,
       safetyStatus: SafetyStatus.SAFE,
@@ -170,7 +199,7 @@ function createInitialState(level = 1) {
       headlightFlicker: 1,
     },
     entity: {
-      proximity: 0.18, // 0 = far back, 1 = catches the bus
+      proximity: isTraining ? 0.24 : 0.18, // 0 = far back, 1 = catches the bus
       x: 18,
       y: getLaneCenterY(1),
       surgeTimer: 0,
@@ -178,14 +207,14 @@ function createInitialState(level = 1) {
       pulsePhase: 0,
       caught: false,
     },
-    safeStopsGoal: 1 + level,
+    safeStopsGoal: isTraining ? 1 : 1 + level,
     safeStopsCleared: 0,
     unsafeStopsHit: 0,
     clickRipple: null,
     notice: null,
     hazards: [],
     particles: [],
-    ambient: createAmbientEntities(),
+    ambient: createAmbientEntities(level),
   };
 }
 
@@ -563,11 +592,11 @@ function updateShadowEntity(dt, activeBay) {
   const targetY = bus.y + Math.sin(ent.pulsePhase * 0.7) * 5;
   ent.y += (targetY - ent.y) * Math.min(1, dt * 4.5);
 
-  // Creep closer when bus slows down (unless safely stopped inside a lit bay)
+  // Creep closer when bus slows down (no timing pressure in Level 1 training)
   const inSafeBay = activeBay && activeBay.isSafe && bus.stopState === StopState.IN_BAY;
   const speedRatio = bus.maxSpeed > 0 ? bus.speed / bus.maxSpeed : 1;
 
-  if (!inSafeBay) {
+  if (!inSafeBay && !state.isTraining) {
     if (speedRatio < 0.85) {
       const slowFactor = (0.85 - speedRatio) / 0.85; // 0 -> 1 as bus nears full stop
       const creepRate = 0.032 + slowFactor * 0.115;
@@ -576,6 +605,10 @@ function updateShadowEntity(dt, activeBay) {
       // Gently fall back when cruising at full speed
       ent.proximity -= 0.018 * dt;
     }
+  } else if (state.isTraining && !inSafeBay && ent.surgeTimer <= 0 && ent.repelTimer <= 0) {
+    // Keep the entity visibly hovering at a tense but fair training distance
+    const idleTarget = 0.24;
+    ent.proximity += (idleTarget - ent.proximity) * Math.min(1, dt * 0.45);
   }
 
   // Detect missed safe stops passing behind the bus
@@ -583,14 +616,22 @@ function updateShadowEntity(dt, activeBay) {
   for (const bay of state.ambient.busStops) {
     if (bay.isSafe && !bay.resolved && !bay.missed && bay.x + STOP_BAY_WIDTH < busRearX - 18) {
       bay.missed = true;
-      ent.proximity += 0.16;
+      ent.proximity += state.isTraining ? 0.14 : 0.16;
       ent.surgeTimer = 0.7;
       state.screenShake = Math.max(state.screenShake, 7);
-      showNotice(`MISSED SAFE STOP S${bay.number}!  IT'S CLOSER`, "#fb923c", 2.0);
+      showNotice(
+        state.isTraining
+          ? `MISSED SAFE STOP S${bay.number}!  ANOTHER LIT BAY IS AHEAD`
+          : `MISSED SAFE STOP S${bay.number}!  IT'S CLOSER`,
+        "#fb923c",
+        2.2
+      );
     }
   }
 
-  ent.proximity = Math.max(0.06, Math.min(1, ent.proximity));
+  // Training caps proximity below lethal so players can learn safely
+  const maxProx = state.isTraining ? 0.82 : 1;
+  ent.proximity = Math.max(0.06, Math.min(maxProx, ent.proximity));
 
   // Map proximity (0..1) to horizontal position behind the bus
   const farX = -32;
@@ -599,8 +640,8 @@ function updateShadowEntity(dt, activeBay) {
   const repelOffset = ent.repelTimer > 0 ? -Math.sin(ent.repelTimer * Math.PI * 1.4) * 18 : 0;
   ent.x = farX + (closeX - farX) * ent.proximity + surgeBoost + repelOffset;
 
-  // Entity catches the bus!
-  if (ent.proximity >= 1 && !ent.caught) {
+  // Entity catches the bus! (Disabled in Level 1 training)
+  if (!state.isTraining && ent.proximity >= 1 && !ent.caught) {
     ent.caught = true;
     state.flashAlpha = 0.7;
     state.screenShake = 18;
@@ -710,18 +751,31 @@ function updatePlaying(dt) {
           showNotice(`SAFE STOP S${activeBay.number}  +150  •  SHADOW PUSHED BACK`, "#6ee7b7", 2.2);
         }
         spawnSparks(bus.x, bus.y - 12, "#6ee7b7", 16);
+
+        // In Level 1 training, complete the stage smoothly after seeing the pushback payoff
+        if (state.isTraining && state.safeStopsCleared >= state.safeStopsGoal) {
+          state.trainingWinDelay = 1.05;
+        }
       } else {
         state.unsafeStopsHit += 1;
-        bus.health -= 1;
+        if (!state.isTraining) {
+          bus.health -= 1;
+        }
         bus.invulnTimer = 1.4;
         // Unsafe stop lets the shadowy pursuer surge forward
-        state.entity.proximity = Math.min(1, state.entity.proximity + 0.26);
+        state.entity.proximity = Math.min(state.isTraining ? 0.82 : 1, state.entity.proximity + 0.26);
         state.entity.surgeTimer = 0.95;
         state.screenShake = 14;
         state.flashAlpha = 0.52;
         spawnSparks(bus.x, bus.y - 10, "#ef4444", 22);
-        showNotice(`UNSAFE STOP S${activeBay.number}!  -1 HULL  •  SHADOW SURGES FORWARD`, "#f87171", 2.3);
-        if (bus.health <= 0 || state.entity.proximity >= 1) {
+        showNotice(
+          state.isTraining
+            ? `UNSAFE STOP! SHADOW SURGED  •  USE THE LIT GREEN BAY`
+            : `UNSAFE STOP S${activeBay.number}!  -1 HULL  •  SHADOW SURGES FORWARD`,
+          "#f87171",
+          2.4
+        );
+        if (!state.isTraining && (bus.health <= 0 || state.entity.proximity >= 1)) {
           setState(GameState.LOSE);
           return;
         }
@@ -745,11 +799,23 @@ function updatePlaying(dt) {
     return;
   }
 
+  // Smooth training completion delay so player sees the safe stop reward & shadow pushback
+  if (state.isTraining && state.trainingWinDelay > 0) {
+    state.trainingWinDelay -= dt;
+    if (state.trainingWinDelay <= 0) {
+      state.score += 250;
+      setState(GameState.WIN);
+      return;
+    }
+  }
+
   // Update safetyStatus variable
   bus.safetyStatus = computeSafetyStatus(bus, activeBay);
 
   const driveSpeed = bus.speed;
-  state.distanceRemaining = Math.max(0, state.distanceRemaining - driveSpeed * dt);
+  if (!state.isTraining) {
+    state.distanceRemaining = Math.max(0, state.distanceRemaining - driveSpeed * dt);
+  }
   if (driveSpeed > 5) {
     state.score += Math.round(driveSpeed * dt * 0.25);
   }
@@ -764,8 +830,8 @@ function updatePlaying(dt) {
     }
   }
 
-  // Spawn hazards while moving and before the stop
-  if (driveSpeed > 25) {
+  // Spawn hazards while moving and before the stop (disabled during Level 1 training)
+  if (!state.isTraining && driveSpeed > 25) {
     state.spawnTimer -= dt;
     if (state.spawnTimer <= 0 && state.distanceRemaining > 260) {
       spawnHazard();
@@ -821,8 +887,8 @@ function updatePlaying(dt) {
   state.screenShake = Math.max(0, state.screenShake - dt * 36);
   state.flashAlpha = Math.max(0, state.flashAlpha - dt * 1.6);
 
-  // Stop reached -> win or final-win
-  if (state.distanceRemaining <= 0) {
+  // Stop reached -> win or final-win (Level 1 completes via clearing safe stop)
+  if (!state.isTraining && state.distanceRemaining <= 0) {
     state.score += 250 * state.level;
     if (state.level >= MAX_LEVELS) {
       setState(GameState.FINAL_WIN);
@@ -1231,6 +1297,31 @@ function drawBusStopBays() {
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText(`S${bay.number}`, postX, postBaseY - 53);
+
+    // Clear visual training callouts on Level 1
+    if (state.isTraining && state.mode === GameState.PLAYING && !bay.resolved) {
+      const bob = Math.sin(state.totalTime * 4.2 + bay.flickerPhase) * 4;
+      const tagX = bx + STOP_BAY_WIDTH / 2;
+      const tagY = sy - 26 + bob;
+      const label = safe ? "▼ SAFE • STOP HERE" : "✕ UNSAFE • SKIP";
+      const pillW = safe ? 148 : 132;
+
+      ctx.save();
+      ctx.fillStyle = safe ? "rgba(10, 38, 30, 0.9)" : "rgba(42, 12, 16, 0.88)";
+      ctx.strokeStyle = safe ? "#34d399" : "#f87171";
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.roundRect(tagX - pillW / 2, tagY - 12, pillW, 24, 12);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.font = 'bold 11px "Courier New", Courier, monospace';
+      ctx.fillStyle = safe ? "#a7f3d0" : "#fecaca";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(label, tagX, tagY + 0.5);
+      ctx.restore();
+    }
   }
 }
 
@@ -1771,9 +1862,15 @@ function drawHUD() {
 
   ctx.textAlign = "right";
   ctx.fillStyle = "rgba(180, 195, 218, 0.72)";
-  ctx.fillText(`${Math.ceil(state.distanceRemaining)}m  •  ${fpsDisplay} FPS`, WIDTH - 20, 66);
+  ctx.fillText(
+    state.isTraining
+      ? `TRAINING MODE  •  ${fpsDisplay} FPS`
+      : `${Math.ceil(state.distanceRemaining)}m  •  ${fpsDisplay} FPS`,
+    WIDTH - 20,
+    66
+  );
 
-  // Floating feedback notice below the telemetry strip
+  // Floating feedback notice below the telemetry strip (or training prompt when idle)
   if (state.notice) {
     const alpha = Math.min(1, state.notice.life / (state.notice.maxLife * 0.45));
     ctx.save();
@@ -1784,6 +1881,18 @@ function drawHUD() {
     ctx.shadowColor = "rgba(0, 0, 0, 0.9)";
     ctx.shadowBlur = 10;
     ctx.fillText(state.notice.text, WIDTH / 2, 102);
+    ctx.restore();
+  } else if (state.isTraining && state.safeStopsCleared < state.safeStopsGoal) {
+    ctx.save();
+    ctx.textAlign = "center";
+    ctx.font = 'bold 13px "Courier New", Courier, monospace';
+    ctx.fillStyle = "rgba(167, 243, 208, 0.88)";
+    const activeBay = getCurrentBusBay(state.bus);
+    const prompt =
+      activeBay && activeBay.isSafe
+        ? "PRESS SPACE / ENTER TO STOP IN THE SAFE BAY"
+        : "STEER UP (W / ↑) INTO THE LIT EMERALD BAY & PRESS SPACE TO STOP";
+    ctx.fillText(prompt, WIDTH / 2, 102);
     ctx.restore();
   }
 
