@@ -20,12 +20,22 @@ const GameState = Object.freeze({
   LOSE: "lose",
 });
 
-// Road layout constants
-const ROAD_TOP = 395;
-const ROAD_BOTTOM = 555;
+// Single-screen dark highway layout constants
+const HORIZON_Y = 258;
+const SHOULDER_TOP = 312;
+const ROAD_TOP = 342;
+const ROAD_BOTTOM = 522;
 const ROAD_HEIGHT = ROAD_BOTTOM - ROAD_TOP;
 const LANE_COUNT = 3;
 const LANE_HEIGHT = ROAD_HEIGHT / LANE_COUNT;
+const SHOULDER_BOTTOM = 550;
+
+// Spacing constants for roadside fixtures
+const LAMP_SPACING = 240;
+const GUARDRAIL_POST_SPACING = 60;
+const STOP_BAY_WIDTH = 176;
+const STOP_BAY_DEPTH = 44;
+const STOP_BAY_SPACING = 620;
 
 function getLaneCenterY(laneIndex) {
   return ROAD_TOP + LANE_HEIGHT * (laneIndex + 0.5);
@@ -35,27 +45,59 @@ function getLaneCenterY(laneIndex) {
 // Static / Ambient Scene Assets (re-seeded safely on reset)
 // ---------------------------------------------------------------------------
 function createAmbientEntities() {
+  const streetlamps = [];
+  for (let x = 80; x < WIDTH + LAMP_SPACING * 2; x += LAMP_SPACING) {
+    streetlamps.push({
+      x,
+      flickerPhase: Math.random() * Math.PI * 2,
+      flickerChance: Math.random() < 0.35,
+    });
+  }
+
+  const busStops = [
+    { x: 640, number: 1, flickerPhase: Math.random() * Math.PI * 2 },
+    { x: 640 + STOP_BAY_SPACING, number: 2, flickerPhase: Math.random() * Math.PI * 2 },
+  ];
+
   return {
-    fogLayers: Array.from({ length: 18 }, (_, i) => ({
-      x: Math.random() * WIDTH,
-      y: HEIGHT * 0.52 + Math.random() * (HEIGHT * 0.48),
-      radius: 80 + Math.random() * 140,
-      speed: 14 + Math.random() * 24,
-      alpha: 0.025 + (i % 3) * 0.015,
+    horizonFog: Array.from({ length: 10 }, (_, i) => ({
+      x: (i / 10) * (WIDTH + 220) - 110,
+      y: HORIZON_Y + 26 + Math.sin(i * 1.9) * 14,
+      radiusX: 160 + (i % 3) * 45,
+      radiusY: 42 + (i % 2) * 18,
+      speed: 10 + (i % 4) * 5,
+      alpha: 0.08 + (i % 3) * 0.025,
     })),
-    stars: Array.from({ length: 70 }, () => ({
+    roadFog: Array.from({ length: 16 }, (_, i) => ({
+      x: Math.random() * (WIDTH + 200) - 100,
+      y: ROAD_TOP - 15 + Math.random() * (ROAD_HEIGHT + 75),
+      radiusX: 110 + Math.random() * 140,
+      radiusY: 28 + Math.random() * 34,
+      speed: 20 + Math.random() * 32,
+      alpha: 0.032 + (i % 3) * 0.014,
+    })),
+    stars: Array.from({ length: 75 }, () => ({
       x: Math.random() * WIDTH,
-      y: Math.random() * HEIGHT * 0.5,
-      size: Math.random() < 0.8 ? 1 : 1.8,
+      y: Math.random() * (HORIZON_Y - 22),
+      size: Math.random() < 0.8 ? 1 : 1.7,
       phase: Math.random() * Math.PI * 2,
-      speed: 0.8 + Math.random() * 1.8,
+      speed: 0.7 + Math.random() * 1.6,
     })),
-    trees: Array.from({ length: 36 }, (_, i) => ({
-      x: (i / 35) * (WIDTH + 120) - 60,
-      height: 55 + Math.sin(i * 1.7) * 22 + Math.cos(i * 3.1) * 14,
-      width: 24 + (i % 4) * 10,
-      speed: 45 + (i % 3) * 12,
+    farTrees: Array.from({ length: 42 }, (_, i) => ({
+      x: (i / 41) * (WIDTH + 120) - 60,
+      height: 46 + Math.sin(i * 1.7) * 20 + Math.cos(i * 2.9) * 14,
+      width: 24 + (i % 5) * 9,
+      speed: 24,
     })),
+    nearTrees: Array.from({ length: 24 }, (_, i) => ({
+      x: (i / 23) * (WIDTH + 160) - 80,
+      height: 70 + Math.sin(i * 2.3) * 26 + Math.cos(i * 1.3) * 16,
+      width: 34 + (i % 4) * 12,
+      speed: 52,
+    })),
+    streetlamps,
+    busStops,
+    nextStopNumber: 3,
   };
 }
 
@@ -72,17 +114,18 @@ function createInitialState(level = 1) {
     totalTime: 0,
     stateTime: 0,
     roadScroll: 0,
+    guardrailScroll: 0,
     screenShake: 0,
     flashAlpha: 0,
     distanceRemaining: targetDistance,
     targetDistance,
     baseSpeed: 260 + (level - 1) * 55,
-    spawnTimer: 0.8,
+    spawnTimer: 0.9,
     bus: {
-      x: 190,
+      x: 205,
       y: getLaneCenterY(1),
-      width: 112,
-      height: 36,
+      width: 118,
+      height: 38,
       vx: 0,
       vy: 0,
       maxHealth: 3,
@@ -226,18 +269,66 @@ canvas.addEventListener("click", (event) => {
 // ---------------------------------------------------------------------------
 // Update Logic (Fixed 60 Hz Step)
 // ---------------------------------------------------------------------------
-function updateAmbient(dt, speedMultiplier = 1) {
-  for (const fog of state.ambient.fogLayers) {
-    fog.x -= fog.speed * speedMultiplier * dt;
-    if (fog.x + fog.radius < 0) {
-      fog.x = WIDTH + fog.radius;
+function updateHighwayWorld(dt, roadSpeed) {
+  state.roadScroll = (state.roadScroll + roadSpeed * dt) % 96;
+  state.guardrailScroll = (state.guardrailScroll + roadSpeed * dt) % GUARDRAIL_POST_SPACING;
+
+  const parallaxScale = roadSpeed / 220;
+
+  // Parallax trees
+  for (const tree of state.ambient.farTrees) {
+    tree.x -= tree.speed * parallaxScale * dt;
+    if (tree.x + tree.width < -30) {
+      tree.x = WIDTH + 40;
+    }
+  }
+  for (const tree of state.ambient.nearTrees) {
+    tree.x -= tree.speed * parallaxScale * dt;
+    if (tree.x + tree.width < -40) {
+      tree.x = WIDTH + 60;
     }
   }
 
-  for (const tree of state.ambient.trees) {
-    tree.x -= tree.speed * speedMultiplier * dt;
-    if (tree.x + tree.width < -20) {
-      tree.x = WIDTH + 40;
+  // Streetlamps track the asphalt road speed
+  let rightmostLamp = -Infinity;
+  for (const lamp of state.ambient.streetlamps) {
+    lamp.x -= roadSpeed * dt;
+    if (lamp.x > rightmostLamp) rightmostLamp = lamp.x;
+  }
+  for (const lamp of state.ambient.streetlamps) {
+    if (lamp.x < -140) {
+      lamp.x = rightmostLamp + LAMP_SPACING;
+      rightmostLamp = lamp.x;
+      lamp.flickerChance = Math.random() < 0.35;
+    }
+  }
+
+  // Bus stop bays track the asphalt road speed
+  let rightmostBay = -Infinity;
+  for (const bay of state.ambient.busStops) {
+    bay.x -= roadSpeed * dt;
+    if (bay.x > rightmostBay) rightmostBay = bay.x;
+  }
+  for (const bay of state.ambient.busStops) {
+    if (bay.x + STOP_BAY_WIDTH < -120) {
+      bay.x = Math.max(WIDTH + 120, rightmostBay + STOP_BAY_SPACING);
+      rightmostBay = bay.x;
+      bay.number = state.ambient.nextStopNumber++;
+    }
+  }
+
+  // Fog drift layers
+  for (const fog of state.ambient.horizonFog) {
+    fog.x -= (fog.speed + roadSpeed * 0.04) * dt;
+    if (fog.x + fog.radiusX < -40) {
+      fog.x = WIDTH + fog.radiusX + 40;
+    }
+  }
+  for (const fog of state.ambient.roadFog) {
+    fog.x -= (fog.speed + roadSpeed * 0.16) * dt;
+    if (fog.x + fog.radiusX < -40) {
+      fog.x = WIDTH + fog.radiusX + 40;
+      fog.y = ROAD_TOP - 15 + Math.random() * (ROAD_HEIGHT + 75);
     }
   }
 }
@@ -248,7 +339,7 @@ function spawnHazard() {
   state.hazards.push({
     x: WIDTH + 70,
     y: getLaneCenterY(lane),
-    width: type === "phantom" ? 36 : 44,
+    width: type === "phantom" ? 36 : 46,
     height: type === "phantom" ? 28 : 26,
     speed: state.baseSpeed * (type === "phantom" ? 1.18 : 1.0),
     type,
@@ -305,11 +396,11 @@ function updatePlaying(dt) {
   }
 
   const lateralSpeed = 240;
-  const verticalSpeed = 210;
+  const verticalSpeed = 215;
   bus.vx = moveX * lateralSpeed;
   bus.vy = moveY * verticalSpeed;
 
-  bus.x = Math.max(90, Math.min(WIDTH * 0.58, bus.x + bus.vx * dt));
+  bus.x = Math.max(92, Math.min(WIDTH * 0.58, bus.x + bus.vx * dt));
   bus.y = Math.max(
     ROAD_TOP + bus.height / 2 + 6,
     Math.min(ROAD_BOTTOM - bus.height / 2 - 6, bus.y + bus.vy * dt)
@@ -325,11 +416,10 @@ function updatePlaying(dt) {
 
   // Forward travel speed
   const driveSpeed = state.baseSpeed + (moveX > 0 ? 75 : moveX < 0 ? -60 : 0);
-  state.roadScroll = (state.roadScroll + driveSpeed * dt) % 90;
   state.distanceRemaining = Math.max(0, state.distanceRemaining - driveSpeed * dt);
   state.score += Math.round(driveSpeed * dt * 0.25);
 
-  updateAmbient(dt, driveSpeed / 120);
+  updateHighwayWorld(dt, driveSpeed);
 
   // Spawn hazards until right before the stop
   state.spawnTimer -= dt;
@@ -399,8 +489,7 @@ function update(dt) {
 
   switch (state.mode) {
     case GameState.MENU:
-      state.roadScroll = (state.roadScroll + 65 * dt) % 90;
-      updateAmbient(dt, 0.7);
+      updateHighwayWorld(dt, 72);
       if (keysJustPressed.has("Enter") || keysJustPressed.has("Space")) {
         startNewGame();
       }
@@ -411,7 +500,7 @@ function update(dt) {
       break;
 
     case GameState.WIN:
-      updateAmbient(dt, 0.35);
+      updateHighwayWorld(dt, 28);
       state.flashAlpha = Math.max(0, state.flashAlpha - dt * 1.4);
       if (keysJustPressed.has("Enter") || keysJustPressed.has("Space")) {
         advanceLevel();
@@ -421,7 +510,7 @@ function update(dt) {
       break;
 
     case GameState.FINAL_WIN:
-      updateAmbient(dt, 0.25);
+      updateHighwayWorld(dt, 20);
       if (keysJustPressed.has("Enter") || keysJustPressed.has("Space")) {
         startNewGame();
       } else if (keysJustPressed.has("KeyM") || keysJustPressed.has("Escape")) {
@@ -430,7 +519,7 @@ function update(dt) {
       break;
 
     case GameState.LOSE:
-      updateAmbient(dt, 0.2);
+      updateHighwayWorld(dt, 14);
       state.flashAlpha = Math.max(0, state.flashAlpha - dt * 1.1);
       if (keysJustPressed.has("Enter") || keysJustPressed.has("Space")) {
         retryCurrentLevel();
@@ -444,100 +533,379 @@ function update(dt) {
 }
 
 // ---------------------------------------------------------------------------
-// Rendering
+// Rendering — Single-Screen Dark Night Highway
 // ---------------------------------------------------------------------------
-function drawBackground() {
-  const sky = ctx.createLinearGradient(0, 0, 0, HEIGHT);
-  sky.addColorStop(0, "#04060b");
-  sky.addColorStop(0.55, "#0a101b");
-  sky.addColorStop(0.8, "#0e1522");
-  sky.addColorStop(1, "#05070c");
-
+function drawSkyAndMoon() {
+  const sky = ctx.createLinearGradient(0, 0, 0, HORIZON_Y + 40);
+  sky.addColorStop(0, "#03050a");
+  sky.addColorStop(0.55, "#080e19");
+  sky.addColorStop(1, "#111a28");
   ctx.fillStyle = sky;
-  ctx.fillRect(0, 0, WIDTH, HEIGHT);
-}
+  ctx.fillRect(0, 0, WIDTH, HORIZON_Y + 40);
 
-function drawStars() {
+  // Stars
   for (const star of state.ambient.stars) {
     const twinkle =
       0.35 + 0.65 * Math.abs(Math.sin(state.totalTime * star.speed + star.phase));
-    ctx.fillStyle = `rgba(195, 210, 235, ${twinkle * 0.7})`;
+    ctx.fillStyle = `rgba(195, 212, 238, ${twinkle * 0.72})`;
     ctx.beginPath();
     ctx.arc(star.x, star.y, star.size, 0, Math.PI * 2);
     ctx.fill();
   }
-}
 
-function drawMoon() {
-  const mx = WIDTH * 0.78;
-  const my = HEIGHT * 0.2;
+  // Moon & halo
+  const mx = WIDTH * 0.79;
+  const my = 96;
 
-  const halo = ctx.createRadialGradient(mx, my, 18, mx, my, 130);
-  halo.addColorStop(0, "rgba(180, 200, 230, 0.22)");
-  halo.addColorStop(0.4, "rgba(100, 125, 165, 0.08)");
-  halo.addColorStop(1, "rgba(10, 16, 27, 0)");
-
+  const halo = ctx.createRadialGradient(mx, my, 16, mx, my, 140);
+  halo.addColorStop(0, "rgba(182, 204, 236, 0.24)");
+  halo.addColorStop(0.42, "rgba(105, 130, 170, 0.08)");
+  halo.addColorStop(1, "rgba(10, 16, 28, 0)");
   ctx.fillStyle = halo;
   ctx.beginPath();
-  ctx.arc(mx, my, 130, 0, Math.PI * 2);
+  ctx.arc(mx, my, 140, 0, Math.PI * 2);
   ctx.fill();
 
-  ctx.fillStyle = "#c8d4e6";
+  ctx.fillStyle = "#c8d6e8";
   ctx.beginPath();
-  ctx.arc(mx, my, 28, 0, Math.PI * 2);
+  ctx.arc(mx, my, 26, 0, Math.PI * 2);
   ctx.fill();
 
   ctx.fillStyle = "rgba(12, 18, 30, 0.22)";
   ctx.beginPath();
-  ctx.arc(mx - 8, my - 5, 10, 0, Math.PI * 2);
+  ctx.arc(mx - 7, my - 4, 9, 0, Math.PI * 2);
   ctx.fill();
 }
 
-function drawTreelineAndRoad() {
-  const horizonY = ROAD_TOP - 22;
+function drawTreelineAndHorizonFog() {
+  // Distant hills
+  ctx.fillStyle = "#080d16";
+  ctx.beginPath();
+  ctx.moveTo(0, HORIZON_Y + 20);
+  for (let x = 0; x <= WIDTH; x += 60) {
+    const hill = Math.sin(x * 0.008) * 18 + Math.cos(x * 0.021) * 9;
+    ctx.lineTo(x, HORIZON_Y - 12 + hill);
+  }
+  ctx.lineTo(WIDTH, HORIZON_Y + 55);
+  ctx.lineTo(0, HORIZON_Y + 55);
+  ctx.closePath();
+  ctx.fill();
 
-  ctx.fillStyle = "#06090f";
-  for (const tree of state.ambient.trees) {
+  // Far treeline
+  ctx.fillStyle = "#060910";
+  for (const tree of state.ambient.farTrees) {
     ctx.beginPath();
-    ctx.moveTo(tree.x, horizonY - tree.height);
-    ctx.lineTo(tree.x - tree.width / 2, horizonY + 14);
-    ctx.lineTo(tree.x + tree.width / 2, horizonY + 14);
+    ctx.moveTo(tree.x, HORIZON_Y + 14 - tree.height);
+    ctx.lineTo(tree.x - tree.width / 2, HORIZON_Y + 24);
+    ctx.lineTo(tree.x + tree.width / 2, HORIZON_Y + 24);
     ctx.closePath();
     ctx.fill();
   }
 
-  // Ground
-  ctx.fillStyle = "#07090e";
-  ctx.fillRect(0, horizonY, WIDTH, HEIGHT - horizonY);
+  // Horizon mist separating sky from foreground trees
+  for (const fog of state.ambient.horizonFog) {
+    const grad = ctx.createRadialGradient(
+      fog.x,
+      fog.y,
+      10,
+      fog.x,
+      fog.y,
+      fog.radiusX
+    );
+    grad.addColorStop(0, `rgba(118, 138, 168, ${fog.alpha})`);
+    grad.addColorStop(1, "rgba(118, 138, 168, 0)");
+    ctx.save();
+    ctx.translate(fog.x, fog.y);
+    ctx.scale(1, fog.radiusY / fog.radiusX);
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(0, 0, fog.radiusX, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
 
-  // Asphalt road
-  ctx.fillStyle = "#10141d";
+  // Near treeline
+  ctx.fillStyle = "#04060b";
+  for (const tree of state.ambient.nearTrees) {
+    ctx.beginPath();
+    ctx.moveTo(tree.x, SHOULDER_TOP + 6 - tree.height);
+    ctx.lineTo(tree.x - tree.width / 2, SHOULDER_TOP + 12);
+    ctx.lineTo(tree.x + tree.width / 2, SHOULDER_TOP + 12);
+    ctx.closePath();
+    ctx.fill();
+  }
+}
+
+function drawHighwaySurface() {
+  // Upper dark verge/grass
+  const vergeTop = ctx.createLinearGradient(0, HORIZON_Y + 12, 0, ROAD_TOP);
+  vergeTop.addColorStop(0, "#05070c");
+  vergeTop.addColorStop(1, "#0b0f16");
+  ctx.fillStyle = vergeTop;
+  ctx.fillRect(0, HORIZON_Y + 12, WIDTH, ROAD_TOP - (HORIZON_Y + 12));
+
+  // Lower dark verge/grass
+  const vergeBottom = ctx.createLinearGradient(0, ROAD_BOTTOM, 0, HEIGHT);
+  vergeBottom.addColorStop(0, "#0b0f16");
+  vergeBottom.addColorStop(1, "#040508");
+  ctx.fillStyle = vergeBottom;
+  ctx.fillRect(0, ROAD_BOTTOM, WIDTH, HEIGHT - ROAD_BOTTOM);
+
+  // Subtle gravel shoulders
+  ctx.fillStyle = "#12161e";
+  ctx.fillRect(0, SHOULDER_TOP, WIDTH, ROAD_TOP - SHOULDER_TOP);
+  ctx.fillRect(0, ROAD_BOTTOM, WIDTH, SHOULDER_BOTTOM - ROAD_BOTTOM);
+
+  // Main asphalt highway with slight depth shading
+  const asphalt = ctx.createLinearGradient(0, ROAD_TOP, 0, ROAD_BOTTOM);
+  asphalt.addColorStop(0, "#10141c");
+  asphalt.addColorStop(0.5, "#151a24");
+  asphalt.addColorStop(1, "#0d1118");
+  ctx.fillStyle = asphalt;
   ctx.fillRect(0, ROAD_TOP, WIDTH, ROAD_HEIGHT);
 
-  // Road edges
-  ctx.fillStyle = "rgba(130, 145, 175, 0.16)";
-  ctx.fillRect(0, ROAD_TOP, WIDTH, 2);
-  ctx.fillRect(0, ROAD_BOTTOM - 2, WIDTH, 2);
+  // Faint worn tire tracks in each lane
+  ctx.fillStyle = "rgba(0, 0, 0, 0.2)";
+  for (let lane = 0; lane < LANE_COUNT; lane++) {
+    const cy = getLaneCenterY(lane);
+    ctx.fillRect(0, cy - 12, WIDTH, 6);
+    ctx.fillRect(0, cy + 6, WIDTH, 6);
+  }
+}
 
-  // Lane dashes
-  ctx.fillStyle = "rgba(185, 154, 88, 0.28)";
+function drawBusStopBays() {
+  for (const bay of state.ambient.busStops) {
+    const bx = bay.x;
+    const by = ROAD_TOP - STOP_BAY_DEPTH;
+    const taper = 38;
+
+    // Carved-out asphalt pullover bay with angled entry/exit tapers
+    ctx.fillStyle = "#131822";
+    ctx.beginPath();
+    ctx.moveTo(bx - taper, ROAD_TOP + 2);
+    ctx.lineTo(bx, by);
+    ctx.lineTo(bx + STOP_BAY_WIDTH, by);
+    ctx.lineTo(bx + STOP_BAY_WIDTH + taper, ROAD_TOP + 2);
+    ctx.closePath();
+    ctx.fill();
+
+    // Concrete curb along back of bay
+    ctx.fillStyle = "#262c38";
+    ctx.fillRect(bx - 2, by - 5, STOP_BAY_WIDTH + 4, 6);
+
+    // Amber dashed bay boundary marking along road edge
+    ctx.strokeStyle = "rgba(214, 168, 72, 0.55)";
+    ctx.lineWidth = 2.5;
+    ctx.setLineDash([12, 8]);
+    ctx.beginPath();
+    ctx.moveTo(bx - taper + 4, ROAD_TOP + 1);
+    ctx.lineTo(bx + STOP_BAY_WIDTH + taper - 4, ROAD_TOP + 1);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Solid bay perimeter outline
+    ctx.strokeStyle = "rgba(214, 168, 72, 0.35)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(bx - taper, ROAD_TOP);
+    ctx.lineTo(bx, by + 2);
+    ctx.lineTo(bx + STOP_BAY_WIDTH, by + 2);
+    ctx.lineTo(bx + STOP_BAY_WIDTH + taper, ROAD_TOP);
+    ctx.stroke();
+
+    // Subtle "BUS STOP" stencil painted inside bay
+    ctx.save();
+    ctx.font = 'bold 12px "Courier New", Courier, monospace';
+    ctx.fillStyle = "rgba(220, 188, 112, 0.38)";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("BUS STOP", bx + STOP_BAY_WIDTH / 2, by + STOP_BAY_DEPTH * 0.56);
+    ctx.restore();
+
+    // Shelter flicker (eerie fluorescent hum)
+    const flicker =
+      0.86 +
+      0.14 *
+        Math.sin(state.totalTime * 6.4 + bay.flickerPhase) *
+        Math.sin(state.totalTime * 19.3 + bay.flickerPhase);
+
+    // Shelter warm-cool light spill on bay asphalt
+    const shelterCx = bx + STOP_BAY_WIDTH * 0.48;
+    const spill = ctx.createRadialGradient(
+      shelterCx,
+      by + 2,
+      8,
+      shelterCx,
+      by + 16,
+      96
+    );
+    spill.addColorStop(0, `rgba(190, 215, 210, ${0.22 * flicker})`);
+    spill.addColorStop(0.55, `rgba(140, 175, 175, ${0.07 * flicker})`);
+    spill.addColorStop(1, "rgba(140, 175, 175, 0)");
+    ctx.fillStyle = spill;
+    ctx.fillRect(bx - 30, by - 40, STOP_BAY_WIDTH + 60, STOP_BAY_DEPTH + 90);
+
+    // Bus shelter structure (dark metal frame + dim glass back)
+    const sw = 88;
+    const sh = 38;
+    const sx = shelterCx - sw / 2;
+    const sy = by - sh - 4;
+
+    ctx.fillStyle = "rgba(28, 38, 52, 0.72)";
+    ctx.fillRect(sx + 4, sy + 6, sw - 8, sh - 8);
+
+    // Frame posts
+    ctx.fillStyle = "#181d26";
+    ctx.fillRect(sx, sy + 4, 4, sh - 4);
+    ctx.fillRect(sx + sw - 4, sy + 4, 4, sh - 4);
+    ctx.fillRect(sx + sw / 2 - 2, sy + 6, 3, sh - 6);
+
+    // Bench silhouette inside shelter
+    ctx.fillStyle = "#1e222a";
+    ctx.fillRect(sx + 16, sy + sh - 12, sw - 32, 4);
+
+    // Roof overhang + fluorescent tube
+    ctx.fillStyle = "#141923";
+    ctx.fillRect(sx - 6, sy, sw + 12, 6);
+    ctx.fillStyle = `rgba(215, 240, 232, ${0.75 * flicker})`;
+    ctx.fillRect(sx + 12, sy + 6, sw - 24, 2.5);
+
+    // Bus stop sign post on the right side of bay
+    const postX = bx + STOP_BAY_WIDTH - 22;
+    const postBaseY = by - 4;
+    ctx.fillStyle = "#1e2430";
+    ctx.fillRect(postX - 1.5, postBaseY - 54, 3, 54);
+
+    // Sign plate
+    ctx.fillStyle = "#222f44";
+    ctx.fillRect(postX - 12, postBaseY - 62, 24, 18);
+    ctx.strokeStyle = "rgba(215, 190, 110, 0.72)";
+    ctx.lineWidth = 1.2;
+    ctx.strokeRect(postX - 12, postBaseY - 62, 24, 18);
+
+    ctx.font = 'bold 8px "Courier New", Courier, monospace';
+    ctx.fillStyle = "rgba(235, 220, 175, 0.88)";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(`S${bay.number}`, postX, postBaseY - 53);
+  }
+}
+
+function drawGuardrailsAndLaneMarkings() {
+  // Subtle guardrail posts along the upper shoulder (skipped inside bus stop bays)
+  for (let x = -state.guardrailScroll; x < WIDTH + GUARDRAIL_POST_SPACING; x += GUARDRAIL_POST_SPACING) {
+    const insideBay = state.ambient.busStops.some(
+      (bay) => x > bay.x - 42 && x < bay.x + STOP_BAY_WIDTH + 42
+    );
+    if (insideBay) continue;
+
+    ctx.fillStyle = "#1d222d";
+    ctx.fillRect(x - 2, ROAD_TOP - 15, 4, 12);
+    // Faint amber reflector dot
+    ctx.fillStyle = "rgba(210, 155, 65, 0.55)";
+    ctx.fillRect(x - 1, ROAD_TOP - 12, 2, 2.5);
+  }
+
+  // Outer solid shoulder lines (muted chalk white)
+  ctx.fillStyle = "rgba(182, 194, 214, 0.28)";
+  ctx.fillRect(0, ROAD_TOP + 2, WIDTH, 3);
+  ctx.fillRect(0, ROAD_BOTTOM - 5, WIDTH, 3);
+
+  // Dashed lane dividers (amber/yellow)
   for (let lane = 1; lane < LANE_COUNT; lane++) {
     const ly = ROAD_TOP + LANE_HEIGHT * lane - 2;
-    for (let x = -90 - state.roadScroll; x < WIDTH + 90; x += 90) {
-      ctx.fillRect(x, ly, 44, 4);
+    ctx.fillStyle = lane === 1 ? "rgba(212, 168, 72, 0.42)" : "rgba(186, 196, 212, 0.34)";
+    for (let x = -96 - state.roadScroll; x < WIDTH + 96; x += 96) {
+      ctx.fillRect(x, ly, 48, 4);
+
+      // Tiny recessed cat's-eye reflector between dashes
+      ctx.fillStyle = "rgba(255, 214, 128, 0.22)";
+      ctx.fillRect(x + 71, ly + 1, 3, 2);
+      ctx.fillStyle = lane === 1 ? "rgba(212, 168, 72, 0.42)" : "rgba(186, 196, 212, 0.34)";
     }
   }
 }
 
-function drawFog() {
-  for (const fog of state.ambient.fogLayers) {
-    const grad = ctx.createRadialGradient(fog.x, fog.y, 10, fog.x, fog.y, fog.radius);
-    grad.addColorStop(0, `rgba(110, 130, 160, ${fog.alpha})`);
-    grad.addColorStop(1, "rgba(110, 130, 160, 0)");
+function drawStreetlamps() {
+  for (const lamp of state.ambient.streetlamps) {
+    const lx = lamp.x;
+    const baseY = SHOULDER_TOP + 18;
+
+    // Slight horror flicker on selected lamps
+    let intensity = 1;
+    if (lamp.flickerChance) {
+      const wave = Math.sin(state.totalTime * 9.5 + lamp.flickerPhase);
+      intensity = wave > 0.72 ? 0.52 : 0.9 + 0.1 * wave;
+    }
+
+    // Light pool cast onto asphalt
+    const poolY = ROAD_TOP + 46;
+    const pool = ctx.createRadialGradient(lx + 18, poolY, 10, lx + 18, poolY, 132);
+    pool.addColorStop(0, `rgba(255, 202, 118, ${0.22 * intensity})`);
+    pool.addColorStop(0.5, `rgba(220, 165, 88, ${0.08 * intensity})`);
+    pool.addColorStop(1, "rgba(220, 165, 88, 0)");
+    ctx.save();
+    ctx.translate(lx + 18, poolY);
+    ctx.scale(1.15, 0.58);
+    ctx.fillStyle = pool;
+    ctx.beginPath();
+    ctx.arc(0, 0, 132, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // Volumetric cone descending from lamp fixture
+    const bulbX = lx + 20;
+    const bulbY = baseY - 122;
+    const cone = ctx.createLinearGradient(bulbX, bulbY, bulbX, ROAD_TOP + 92);
+    cone.addColorStop(0, `rgba(255, 212, 138, ${0.2 * intensity})`);
+    cone.addColorStop(0.6, `rgba(235, 180, 102, ${0.06 * intensity})`);
+    cone.addColorStop(1, "rgba(235, 180, 102, 0)");
+
+    ctx.fillStyle = cone;
+    ctx.beginPath();
+    ctx.moveTo(bulbX - 6, bulbY + 2);
+    ctx.lineTo(bulbX + 6, bulbY + 2);
+    ctx.lineTo(bulbX + 102, ROAD_TOP + 92);
+    ctx.lineTo(bulbX - 102, ROAD_TOP + 92);
+    ctx.closePath();
+    ctx.fill();
+
+    // Metallic pole & curved arm
+    ctx.fillStyle = "#1a202c";
+    ctx.fillRect(lx - 2.5, bulbY - 4, 5, baseY - bulbY + 4);
+    ctx.fillRect(lx - 2, bulbY - 4, 24, 3.5);
+    // Lamp hood
+    ctx.fillStyle = "#252d3c";
+    ctx.fillRect(bulbX - 7, bulbY - 3, 14, 5);
+
+    // Sodium bulb core & halo
+    const bulbGlow = ctx.createRadialGradient(bulbX, bulbY + 2, 1, bulbX, bulbY + 2, 26);
+    bulbGlow.addColorStop(0, `rgba(255, 232, 172, ${0.85 * intensity})`);
+    bulbGlow.addColorStop(0.35, `rgba(255, 190, 100, ${0.3 * intensity})`);
+    bulbGlow.addColorStop(1, "rgba(255, 190, 100, 0)");
+    ctx.fillStyle = bulbGlow;
+    ctx.beginPath();
+    ctx.arc(bulbX, bulbY + 2, 26, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = `rgba(255, 240, 196, ${intensity})`;
+    ctx.fillRect(bulbX - 4, bulbY + 1, 8, 2.5);
+  }
+}
+
+function drawRoadFog() {
+  for (const fog of state.ambient.roadFog) {
+    const grad = ctx.createRadialGradient(fog.x, fog.y, 12, fog.x, fog.y, fog.radiusX);
+    grad.addColorStop(0, `rgba(116, 134, 162, ${fog.alpha})`);
+    grad.addColorStop(1, "rgba(116, 134, 162, 0)");
+    ctx.save();
+    ctx.translate(fog.x, fog.y);
+    ctx.scale(1, fog.radiusY / fog.radiusX);
     ctx.fillStyle = grad;
     ctx.beginPath();
-    ctx.arc(fog.x, fog.y, fog.radius, 0, Math.PI * 2);
+    ctx.arc(0, 0, fog.radiusX, 0, Math.PI * 2);
     ctx.fill();
+    ctx.restore();
   }
 }
 
@@ -545,29 +913,28 @@ function drawBus() {
   const bus = state.bus;
   const flicker = bus.headlightFlicker;
 
-  // Blink during invulnerability
   if (bus.invulnTimer > 0 && Math.floor(bus.invulnTimer * 16) % 2 === 0) {
     ctx.globalAlpha = 0.45;
   }
 
   // Headlight beam
   const beamStartX = bus.x + bus.width / 2 - 4;
-  const beamGrad = ctx.createLinearGradient(beamStartX, bus.y, beamStartX + 320, bus.y);
-  beamGrad.addColorStop(0, `rgba(255, 228, 165, ${0.3 * flicker})`);
+  const beamGrad = ctx.createLinearGradient(beamStartX, bus.y, beamStartX + 340, bus.y);
+  beamGrad.addColorStop(0, `rgba(255, 228, 165, ${0.32 * flicker})`);
   beamGrad.addColorStop(0.55, `rgba(215, 200, 150, ${0.1 * flicker})`);
   beamGrad.addColorStop(1, "rgba(215, 200, 150, 0)");
 
   ctx.fillStyle = beamGrad;
   ctx.beginPath();
   ctx.moveTo(beamStartX, bus.y - 12);
-  ctx.lineTo(beamStartX + 320, bus.y - 72);
-  ctx.lineTo(beamStartX + 320, bus.y + 72);
+  ctx.lineTo(beamStartX + 340, bus.y - 78);
+  ctx.lineTo(beamStartX + 340, bus.y + 78);
   ctx.lineTo(beamStartX, bus.y + 12);
   ctx.closePath();
   ctx.fill();
 
   // Ground shadow
-  ctx.fillStyle = "rgba(0, 0, 0, 0.5)";
+  ctx.fillStyle = "rgba(0, 0, 0, 0.55)";
   ctx.fillRect(bus.x - bus.width / 2 + 4, bus.y + bus.height / 2 - 4, bus.width - 8, 8);
 
   // Bus body
@@ -581,7 +948,7 @@ function drawBus() {
   // Warm dim interior windows
   ctx.fillStyle = "rgba(235, 195, 115, 0.45)";
   for (let i = 0; i < 4; i++) {
-    ctx.fillRect(bus.x - bus.width / 2 + 12 + i * 20, bus.y - 6, 14, 10);
+    ctx.fillRect(bus.x - bus.width / 2 + 12 + i * 21, bus.y - 6, 15, 10);
   }
 
   // Front windshield
@@ -609,7 +976,6 @@ function drawHazards() {
       ctx.ellipse(h.x, h.y, h.width / 2, h.height / 2, 0, 0, Math.PI * 2);
       ctx.fill();
 
-      // Glowing red eyes
       ctx.fillStyle = `rgba(235, 52, 68, ${pulse})`;
       ctx.shadowColor = "rgba(235, 52, 68, 0.85)";
       ctx.shadowBlur = 10;
@@ -619,7 +985,6 @@ function drawHazards() {
       ctx.fill();
       ctx.shadowBlur = 0;
     } else {
-      // Road barrier
       ctx.fillStyle = "#2b1d20";
       ctx.fillRect(h.x - h.width / 2, h.y - h.height / 2, h.width, h.height);
       ctx.fillStyle = "#b8353f";
@@ -644,7 +1009,6 @@ function drawHUD() {
   ctx.font = '14px "Courier New", Courier, monospace';
   ctx.textBaseline = "top";
 
-  // Top-left: Stop & Health
   ctx.textAlign = "left";
   ctx.fillStyle = "rgba(210, 222, 240, 0.88)";
   ctx.fillText(`STOP ${state.level}/${MAX_LEVELS}`, 24, 18);
@@ -653,7 +1017,6 @@ function drawHUD() {
   ctx.fillStyle = state.bus.health === 1 ? "#ef4444" : "#d9777f";
   ctx.fillText(`HULL ${hearts}`, 24, 40);
 
-  // Top-center: Progress bar to stop
   const progress = 1 - state.distanceRemaining / state.targetDistance;
   const barW = 260;
   const barX = (WIDTH - barW) / 2;
@@ -666,7 +1029,6 @@ function drawHUD() {
   ctx.fillStyle = "rgba(180, 195, 218, 0.72)";
   ctx.fillText(`${Math.ceil(state.distanceRemaining)}m`, WIDTH / 2, 38);
 
-  // Top-right: Score & FPS
   ctx.textAlign = "right";
   ctx.fillStyle = "rgba(210, 222, 240, 0.88)";
   ctx.fillText(`SCORE ${state.score}`, WIDTH - 24, 18);
@@ -674,11 +1036,10 @@ function drawHUD() {
   ctx.fillStyle = "rgba(140, 160, 190, 0.6)";
   ctx.fillText(`${fpsDisplay} FPS`, WIDTH - 24, 40);
 
-  // Bottom hint
   ctx.textAlign = "center";
   ctx.font = '12px "Courier New", Courier, monospace';
   ctx.fillStyle = "rgba(145, 160, 185, 0.45)";
-  ctx.fillText("WASD / ARROWS to drive  •  ESC menu", WIDTH / 2, HEIGHT - 24);
+  ctx.fillText("WASD / ARROWS to drive  •  ESC menu", WIDTH / 2, HEIGHT - 22);
   ctx.restore();
 }
 
@@ -704,7 +1065,7 @@ function drawButton(label, cx, cy, w, h, onClick, accentColor = "#b8353f") {
 }
 
 function drawOverlayPanel(title, subtitle, titleColor, shadowColor) {
-  ctx.fillStyle = "rgba(4, 6, 12, 0.64)";
+  ctx.fillStyle = "rgba(4, 6, 12, 0.56)";
   ctx.fillRect(0, 0, WIDTH, HEIGHT);
 
   ctx.save();
@@ -717,13 +1078,13 @@ function drawOverlayPanel(title, subtitle, titleColor, shadowColor) {
   ctx.globalAlpha = flicker;
   ctx.shadowColor = shadowColor;
   ctx.shadowBlur = 22;
-  ctx.fillText(title, WIDTH / 2, HEIGHT * 0.34);
+  ctx.fillText(title, WIDTH / 2, HEIGHT * 0.28);
 
   ctx.globalAlpha = 1;
   ctx.shadowBlur = 0;
   ctx.font = '16px "Courier New", Courier, monospace';
-  ctx.fillStyle = "rgba(190, 205, 225, 0.82)";
-  ctx.fillText(subtitle, WIDTH / 2, HEIGHT * 0.44);
+  ctx.fillStyle = "rgba(190, 205, 225, 0.85)";
+  ctx.fillText(subtitle, WIDTH / 2, HEIGHT * 0.37);
   ctx.restore();
 }
 
@@ -737,7 +1098,7 @@ function drawStateOverlay() {
       "rgba(220, 230, 245, 0.96)",
       "rgba(150, 22, 36, 0.8)"
     );
-    drawButton("START SHIFT (ENTER)", WIDTH / 2, HEIGHT * 0.56, 250, 46, startNewGame, "#9c2834");
+    drawButton("START SHIFT (ENTER)", WIDTH / 2, HEIGHT * 0.48, 250, 46, startNewGame, "#9c2834");
   } else if (state.mode === GameState.WIN) {
     drawOverlayPanel(
       `STOP ${state.level} CLEARED`,
@@ -745,8 +1106,8 @@ function drawStateOverlay() {
       "rgba(210, 235, 220, 0.95)",
       "rgba(42, 130, 96, 0.75)"
     );
-    drawButton("NEXT STOP (ENTER)", WIDTH / 2 - 125, HEIGHT * 0.56, 220, 44, advanceLevel, "#3b8a6b");
-    drawButton("MENU (M)", WIDTH / 2 + 125, HEIGHT * 0.56, 170, 44, returnToMenu, "#4b5b73");
+    drawButton("NEXT STOP (ENTER)", WIDTH / 2 - 125, HEIGHT * 0.48, 220, 44, advanceLevel, "#3b8a6b");
+    drawButton("MENU (M)", WIDTH / 2 + 125, HEIGHT * 0.48, 170, 44, returnToMenu, "#4b5b73");
   } else if (state.mode === GameState.FINAL_WIN) {
     drawOverlayPanel(
       "ROUTE COMPLETE",
@@ -754,8 +1115,8 @@ function drawStateOverlay() {
       "rgba(245, 228, 175, 0.98)",
       "rgba(190, 145, 45, 0.8)"
     );
-    drawButton("PLAY AGAIN (ENTER)", WIDTH / 2 - 125, HEIGHT * 0.56, 220, 44, startNewGame, "#b88d3a");
-    drawButton("MENU (M)", WIDTH / 2 + 125, HEIGHT * 0.56, 170, 44, returnToMenu, "#4b5b73");
+    drawButton("PLAY AGAIN (ENTER)", WIDTH / 2 - 125, HEIGHT * 0.48, 220, 44, startNewGame, "#b88d3a");
+    drawButton("MENU (M)", WIDTH / 2 + 125, HEIGHT * 0.48, 170, 44, returnToMenu, "#4b5b73");
   } else if (state.mode === GameState.LOSE) {
     drawOverlayPanel(
       "SIGNAL LOST",
@@ -763,8 +1124,8 @@ function drawStateOverlay() {
       "rgba(240, 110, 120, 0.96)",
       "rgba(180, 24, 38, 0.9)"
     );
-    drawButton("RETRY STOP (ENTER)", WIDTH / 2 - 125, HEIGHT * 0.56, 220, 44, retryCurrentLevel, "#b8353f");
-    drawButton("MENU (M)", WIDTH / 2 + 125, HEIGHT * 0.56, 170, 44, returnToMenu, "#4b5b73");
+    drawButton("RETRY STOP (ENTER)", WIDTH / 2 - 125, HEIGHT * 0.48, 220, 44, retryCurrentLevel, "#b8353f");
+    drawButton("MENU (M)", WIDTH / 2 + 125, HEIGHT * 0.48, 170, 44, returnToMenu, "#4b5b73");
   }
 }
 
@@ -772,13 +1133,13 @@ function drawVignette() {
   const vignette = ctx.createRadialGradient(
     WIDTH / 2,
     HEIGHT / 2,
-    HEIGHT * 0.28,
+    HEIGHT * 0.3,
     WIDTH / 2,
     HEIGHT / 2,
-    WIDTH * 0.62
+    WIDTH * 0.64
   );
   vignette.addColorStop(0, "rgba(0, 0, 0, 0)");
-  vignette.addColorStop(1, "rgba(0, 0, 0, 0.78)");
+  vignette.addColorStop(1, "rgba(0, 0, 0, 0.74)");
 
   ctx.fillStyle = vignette;
   ctx.fillRect(0, 0, WIDTH, HEIGHT);
@@ -793,14 +1154,16 @@ function render() {
     ctx.translate(sx, sy);
   }
 
-  drawBackground();
-  drawStars();
-  drawMoon();
-  drawTreelineAndRoad();
+  drawSkyAndMoon();
+  drawTreelineAndHorizonFog();
+  drawHighwaySurface();
+  drawBusStopBays();
+  drawGuardrailsAndLaneMarkings();
   drawHazards();
   drawBus();
   drawParticles();
-  drawFog();
+  drawStreetlamps();
+  drawRoadFog();
   drawVignette();
 
   if (state.flashAlpha > 0.01) {
@@ -828,11 +1191,9 @@ function gameLoop(timestamp) {
   const rawDt = (timestamp - lastTimestamp) / 1000;
   lastTimestamp = timestamp;
 
-  // Clamp dt to prevent huge jumps when returning from background tabs
   const clampedDt = Math.max(0, Math.min(rawDt, MAX_FRAME_DT));
   accumulator += clampedDt;
 
-  // Rolling FPS measurement
   fpsFrameCount += 1;
   fpsTimer += rawDt;
   if (fpsTimer >= 0.5) {
@@ -841,7 +1202,6 @@ function gameLoop(timestamp) {
     fpsTimer = 0;
   }
 
-  // Run fixed 60 Hz simulation ticks
   while (accumulator >= FIXED_DT) {
     update(FIXED_DT);
     accumulator -= FIXED_DT;
