@@ -210,6 +210,8 @@ function createInitialState(level = 1) {
     safeStopsGoal: isTraining ? 1 : 1 + level,
     safeStopsCleared: 0,
     unsafeStopsHit: 0,
+    loseReason: null,
+    winDelay: 0,
     clickRipple: null,
     notice: null,
     hazards: [],
@@ -643,9 +645,10 @@ function updateShadowEntity(dt, activeBay) {
   // Entity catches the bus! (Disabled in Level 1 training)
   if (!state.isTraining && ent.proximity >= 1 && !ent.caught) {
     ent.caught = true;
+    state.loseReason = "caught";
     state.flashAlpha = 0.7;
     state.screenShake = 18;
-    showNotice("THE SHADOW CAUGHT YOU", "#f87171", 2.0);
+    showNotice("THE PURSUER CAUGHT THE BUS", "#f87171", 2.0);
     setState(GameState.LOSE);
   }
 }
@@ -752,9 +755,9 @@ function updatePlaying(dt) {
         }
         spawnSparks(bus.x, bus.y - 12, "#6ee7b7", 16);
 
-        // In Level 1 training, complete the stage smoothly after seeing the pushback payoff
-        if (state.isTraining && state.safeStopsCleared >= state.safeStopsGoal) {
-          state.trainingWinDelay = 1.05;
+        // Win level when all safe stops are completed
+        if (state.safeStopsCleared >= state.safeStopsGoal && state.winDelay <= 0) {
+          state.winDelay = state.isTraining ? 1.05 : 0.85;
         }
       } else {
         state.unsafeStopsHit += 1;
@@ -776,6 +779,7 @@ function updatePlaying(dt) {
           2.4
         );
         if (!state.isTraining && (bus.health <= 0 || state.entity.proximity >= 1)) {
+          state.loseReason = state.entity.proximity >= 1 ? "caught" : "hull";
           setState(GameState.LOSE);
           return;
         }
@@ -799,12 +803,16 @@ function updatePlaying(dt) {
     return;
   }
 
-  // Smooth training completion delay so player sees the safe stop reward & shadow pushback
-  if (state.isTraining && state.trainingWinDelay > 0) {
-    state.trainingWinDelay -= dt;
-    if (state.trainingWinDelay <= 0) {
-      state.score += 250;
-      setState(GameState.WIN);
+  // Smooth level win delay after completing all safe stops
+  if (state.winDelay > 0) {
+    state.winDelay -= dt;
+    if (state.winDelay <= 0) {
+      state.score += 250 * state.level;
+      if (state.level >= MAX_LEVELS) {
+        setState(GameState.FINAL_WIN);
+      } else {
+        setState(GameState.WIN);
+      }
       return;
     }
   }
@@ -864,6 +872,7 @@ function updatePlaying(dt) {
       state.hazards.splice(i, 1);
 
       if (bus.health <= 0) {
+        state.loseReason = "hull";
         setState(GameState.LOSE);
         return;
       }
@@ -2082,38 +2091,114 @@ function drawMenuOverlay() {
   drawButton("START GAME", WIDTH / 2, py + 252, 240, 44, startNewGame, "#b8353f");
 }
 
+function drawEndOverlay(title, subtitle, accentColor, titleColor, shadowColor) {
+  ctx.fillStyle = "rgba(3, 5, 10, 0.72)";
+  ctx.fillRect(0, 0, WIDTH, HEIGHT);
+
+  const panelW = 540;
+  const panelH = 266;
+  const px = (WIDTH - panelW) / 2;
+  const py = 92;
+
+  ctx.save();
+  ctx.fillStyle = "rgba(6, 9, 16, 0.88)";
+  ctx.strokeStyle = "rgba(120, 138, 168, 0.25)";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.roundRect(px, py, panelW, panelH, 8);
+  ctx.fill();
+  ctx.stroke();
+
+  // Top glowing accent line
+  const accentGrad = ctx.createLinearGradient(px + 50, py, px + panelW - 50, py);
+  accentGrad.addColorStop(0, "rgba(0,0,0,0)");
+  accentGrad.addColorStop(0.5, accentColor);
+  accentGrad.addColorStop(1, "rgba(0,0,0,0)");
+  ctx.fillStyle = accentGrad;
+  ctx.fillRect(px + 50, py, panelW - 100, 2);
+
+  // Title
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.font = 'bold 46px "Courier New", Courier, monospace';
+  ctx.fillStyle = titleColor;
+  ctx.shadowColor = shadowColor;
+  ctx.shadowBlur = 20;
+  ctx.fillText(title, WIDTH / 2, py + 58);
+
+  // Subtitle
+  ctx.shadowBlur = 0;
+  ctx.font = '14px "Courier New", Courier, monospace';
+  ctx.fillStyle = "rgba(195, 210, 232, 0.85)";
+  ctx.fillText(subtitle, WIDTH / 2, py + 98);
+
+  // Divider
+  ctx.fillStyle = "rgba(148, 163, 184, 0.16)";
+  ctx.fillRect(px + 48, py + 122, panelW - 96, 1);
+
+  // Compact stats row
+  const stats = [
+    { label: "LEVEL", value: `${state.level}/${MAX_LEVELS}` },
+    { label: "SCORE", value: String(state.score).padStart(5, "0") },
+    { label: "SAFE STOPS", value: `${state.safeStopsCleared}/${state.safeStopsGoal}` },
+    { label: "UNSAFE", value: String(state.unsafeStopsHit) },
+  ];
+  const colW = (panelW - 80) / stats.length;
+  stats.forEach((item, i) => {
+    const cx = px + 40 + colW * (i + 0.5);
+    ctx.font = 'bold 10px "Courier New", Courier, monospace';
+    ctx.fillStyle = "rgba(148, 166, 194, 0.7)";
+    ctx.fillText(item.label, cx, py + 144);
+    ctx.font = 'bold 18px "Courier New", Courier, monospace';
+    ctx.fillStyle = "#f1f5f9";
+    ctx.fillText(item.value, cx, py + 166);
+  });
+
+  ctx.restore();
+  return { px, py, panelW, panelH };
+}
+
 function drawStateOverlay() {
   activeButtons = [];
 
   if (state.mode === GameState.MENU) {
     drawMenuOverlay();
   } else if (state.mode === GameState.WIN) {
-    drawOverlayPanel(
-      `STOP ${state.level} CLEARED`,
-      `Score: ${state.score}  •  Press ENTER for next stop`,
-      "rgba(210, 235, 220, 0.95)",
-      "rgba(42, 130, 96, 0.75)"
+    const { py } = drawEndOverlay(
+      `LEVEL ${state.level} CLEARED`,
+      "All safe stops completed. Ready for the next stretch.",
+      "#34d399",
+      "rgba(209, 250, 229, 0.98)",
+      "rgba(16, 185, 129, 0.75)"
     );
-    drawButton("NEXT STOP (ENTER)", WIDTH / 2 - 125, HEIGHT * 0.48, 220, 44, advanceLevel, "#3b8a6b");
-    drawButton("MENU (M)", WIDTH / 2 + 125, HEIGHT * 0.48, 170, 44, returnToMenu, "#4b5b73");
+    drawButton("NEXT LEVEL (ENTER)", WIDTH / 2 - 140, py + 224, 210, 42, advanceLevel, "#34d399");
+    drawButton("RESTART (R)", WIDTH / 2 + 52, py + 224, 146, 42, handleInstantRestart, "#64748b");
+    drawButton("MENU", WIDTH / 2 + 188, py + 224, 98, 42, returnToMenu, "#475569");
   } else if (state.mode === GameState.FINAL_WIN) {
-    drawOverlayPanel(
+    const { py } = drawEndOverlay(
       "ROUTE COMPLETE",
-      `You survived the night. Final Score: ${state.score}`,
-      "rgba(245, 228, 175, 0.98)",
-      "rgba(190, 145, 45, 0.8)"
+      "All safe stops across the night cleared. You escaped!",
+      "#fbbf24",
+      "rgba(254, 243, 199, 0.98)",
+      "rgba(217, 119, 6, 0.78)"
     );
-    drawButton("PLAY AGAIN (ENTER)", WIDTH / 2 - 125, HEIGHT * 0.48, 220, 44, startNewGame, "#b88d3a");
-    drawButton("MENU (M)", WIDTH / 2 + 125, HEIGHT * 0.48, 170, 44, returnToMenu, "#4b5b73");
+    drawButton("PLAY AGAIN (ENTER)", WIDTH / 2 - 135, py + 224, 210, 42, startNewGame, "#d97706");
+    drawButton("RESTART (R)", WIDTH / 2 + 56, py + 224, 144, 42, handleInstantRestart, "#64748b");
+    drawButton("MENU", WIDTH / 2 + 188, py + 224, 96, 42, returnToMenu, "#475569");
   } else if (state.mode === GameState.LOSE) {
-    drawOverlayPanel(
-      "SIGNAL LOST",
-      `Bus lost on Stop ${state.level}/${MAX_LEVELS}  •  Score: ${state.score}`,
-      "rgba(240, 110, 120, 0.96)",
-      "rgba(180, 24, 38, 0.9)"
+    const loseSub =
+      state.loseReason === "caught"
+        ? "The shadowy pursuer caught your bus."
+        : "Your bus hull was destroyed on the highway.";
+    const { py } = drawEndOverlay(
+      "BUS LOST",
+      loseSub,
+      "#ef4444",
+      "rgba(254, 202, 202, 0.98)",
+      "rgba(220, 38, 38, 0.9)"
     );
-    drawButton("RETRY STOP (ENTER)", WIDTH / 2 - 125, HEIGHT * 0.48, 220, 44, retryCurrentLevel, "#b8353f");
-    drawButton("MENU (M)", WIDTH / 2 + 125, HEIGHT * 0.48, 170, 44, returnToMenu, "#4b5b73");
+    drawButton("RESTART (R / ENTER)", WIDTH / 2 - 90, py + 224, 224, 42, handleInstantRestart, "#b8353f");
+    drawButton("MENU (M)", WIDTH / 2 + 122, py + 224, 140, 42, returnToMenu, "#475569");
   }
 
   // Update cursor feedback when hovering any active button
