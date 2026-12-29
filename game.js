@@ -1250,17 +1250,132 @@ function drawOverlayPanel(title, subtitle, titleColor, shadowColor) {
   ctx.restore();
 }
 
+function drawBadge(label, cx, cy) {
+  ctx.save();
+  ctx.font = 'bold 12px "Courier New", Courier, monospace';
+  const metrics = ctx.measureText(label);
+  const padX = 16;
+  const w = metrics.width + padX * 2;
+  const h = 26;
+  const x = cx - w / 2;
+  const y = cy - h / 2;
+
+  ctx.fillStyle = "rgba(38, 12, 18, 0.85)";
+  ctx.strokeStyle = "rgba(184, 53, 63, 0.72)";
+  ctx.lineWidth = 1.2;
+
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, h, 13);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = "rgba(238, 180, 185, 0.94)";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(label, cx, cy + 0.5);
+  ctx.restore();
+}
+
+function drawControlChip(keyText, descText, cx, cy) {
+  ctx.save();
+  ctx.font = 'bold 11px "Courier New", Courier, monospace';
+  const keyW = ctx.measureText(keyText).width + 14;
+  ctx.font = '11px "Courier New", Courier, monospace';
+  const descW = ctx.measureText(descText).width;
+  const gap = 8;
+  const totalW = keyW + gap + descW;
+  const startX = cx - totalW / 2;
+
+  // Keycap box
+  ctx.fillStyle = "rgba(20, 27, 42, 0.92)";
+  ctx.strokeStyle = "rgba(130, 148, 178, 0.45)";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.roundRect(startX, cy - 11, keyW, 22, 4);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.font = 'bold 11px "Courier New", Courier, monospace';
+  ctx.fillStyle = "#e2e8f0";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(keyText, startX + keyW / 2, cy + 0.5);
+
+  ctx.font = '11px "Courier New", Courier, monospace';
+  ctx.fillStyle = "rgba(180, 195, 218, 0.78)";
+  ctx.textAlign = "left";
+  ctx.fillText(descText, startX + keyW + gap, cy + 0.5);
+  ctx.restore();
+}
+
+function drawMenuOverlay() {
+  // Atmospheric top-to-bottom tint letting the highway, lamps & fog breathe beneath
+  const veil = ctx.createLinearGradient(0, 0, 0, HEIGHT);
+  veil.addColorStop(0, "rgba(3, 5, 10, 0.82)");
+  veil.addColorStop(0.55, "rgba(5, 8, 14, 0.62)");
+  veil.addColorStop(1, "rgba(3, 5, 10, 0.52)");
+  ctx.fillStyle = veil;
+  ctx.fillRect(0, 0, WIDTH, HEIGHT);
+
+  // Centered dark menu panel
+  const panelW = 540;
+  const panelH = 292;
+  const px = (WIDTH - panelW) / 2;
+  const py = 58;
+
+  ctx.save();
+  ctx.fillStyle = "rgba(6, 9, 16, 0.78)";
+  ctx.strokeStyle = "rgba(120, 138, 168, 0.22)";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.roundRect(px, py, panelW, panelH, 8);
+  ctx.fill();
+  ctx.stroke();
+
+  // Subtle crimson top accent line
+  const accentGrad = ctx.createLinearGradient(px + 60, py, px + panelW - 60, py);
+  accentGrad.addColorStop(0, "rgba(184, 53, 63, 0)");
+  accentGrad.addColorStop(0.5, "rgba(184, 53, 63, 0.75)");
+  accentGrad.addColorStop(1, "rgba(184, 53, 63, 0)");
+  ctx.fillStyle = accentGrad;
+  ctx.fillRect(px + 60, py, panelW - 120, 2);
+  ctx.restore();
+
+  // Genre | Difficulty badge
+  drawBadge("HORROR | EASY", WIDTH / 2, py + 40);
+
+  // Main title: "Night Bus"
+  ctx.save();
+  const flicker = 0.9 + 0.1 * Math.sin(state.totalTime * 2.1) * Math.sin(state.totalTime * 7.3);
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.font = 'bold 62px "Courier New", Courier, monospace';
+  ctx.fillStyle = "rgba(232, 238, 248, 0.98)";
+  ctx.globalAlpha = flicker;
+  ctx.shadowColor = "rgba(165, 28, 42, 0.85)";
+  ctx.shadowBlur = 26;
+  ctx.fillText("Night Bus", WIDTH / 2, py + 104);
+  ctx.restore();
+
+  // Subtle divider
+  ctx.fillStyle = "rgba(148, 163, 184, 0.18)";
+  ctx.fillRect(WIDTH / 2 - 140, py + 144, 280, 1);
+
+  // Brief control instructions
+  drawControlChip("W/S or ↑/↓", "Steer", WIDTH / 2 - 115, py + 172);
+  drawControlChip("SPACE / ENTER", "Stop", WIDTH / 2 + 115, py + 172);
+  drawControlChip("R", "Restart", WIDTH / 2 - 115, py + 202);
+  drawControlChip("CLICK", "Lane / Bus", WIDTH / 2 + 115, py + 202);
+
+  // Functional Start Game button
+  drawButton("START GAME", WIDTH / 2, py + 252, 240, 44, startNewGame, "#b8353f");
+}
+
 function drawStateOverlay() {
   activeButtons = [];
 
   if (state.mode === GameState.MENU) {
-    drawOverlayPanel(
-      "NIGHT BUS",
-      "Survive all 3 midnight stops.",
-      "rgba(220, 230, 245, 0.96)",
-      "rgba(150, 22, 36, 0.8)"
-    );
-    drawButton("START SHIFT (ENTER)", WIDTH / 2, HEIGHT * 0.48, 250, 46, startNewGame, "#9c2834");
+    drawMenuOverlay();
   } else if (state.mode === GameState.WIN) {
     drawOverlayPanel(
       `STOP ${state.level} CLEARED`,
@@ -1289,6 +1404,16 @@ function drawStateOverlay() {
     drawButton("RETRY STOP (ENTER)", WIDTH / 2 - 125, HEIGHT * 0.48, 220, 44, retryCurrentLevel, "#b8353f");
     drawButton("MENU (M)", WIDTH / 2 + 125, HEIGHT * 0.48, 170, 44, returnToMenu, "#4b5b73");
   }
+
+  // Update cursor feedback when hovering any active button
+  const hoveringAny = activeButtons.some(
+    (b) =>
+      pointerPos.x >= b.x &&
+      pointerPos.x <= b.x + b.w &&
+      pointerPos.y >= b.y &&
+      pointerPos.y <= b.y + b.h
+  );
+  canvas.style.cursor = hoveringAny ? "pointer" : "default";
 }
 
 function drawVignette() {
@@ -1337,6 +1462,7 @@ function render() {
   ctx.restore();
 
   if (state.mode === GameState.PLAYING) {
+    canvas.style.cursor = "crosshair";
     drawHUD();
   } else {
     drawStateOverlay();
