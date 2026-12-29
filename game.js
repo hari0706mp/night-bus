@@ -69,8 +69,22 @@ function createAmbientEntities() {
   }
 
   const busStops = [
-    { x: 640, number: 1, flickerPhase: Math.random() * Math.PI * 2 },
-    { x: 640 + STOP_BAY_SPACING, number: 2, flickerPhase: Math.random() * Math.PI * 2 },
+    {
+      x: 640,
+      number: 1,
+      isSafe: true,
+      resolved: false,
+      dwellTimer: 0,
+      flickerPhase: Math.random() * Math.PI * 2,
+    },
+    {
+      x: 640 + STOP_BAY_SPACING,
+      number: 2,
+      isSafe: false,
+      resolved: false,
+      dwellTimer: 0,
+      flickerPhase: Math.random() * Math.PI * 2,
+    },
   ];
 
   return {
@@ -156,6 +170,7 @@ function createInitialState(level = 1) {
       headlightFlicker: 1,
     },
     clickRipple: null,
+    notice: null,
     hazards: [],
     particles: [],
     ambient: createAmbientEntities(),
@@ -403,15 +418,25 @@ function updateHighwayWorld(dt, roadSpeed) {
 
   // Bus stop bays track the asphalt road speed
   let rightmostBay = -Infinity;
+  let lastSafe = true;
   for (const bay of state.ambient.busStops) {
     bay.x -= roadSpeed * dt;
-    if (bay.x > rightmostBay) rightmostBay = bay.x;
+    if (bay.x > rightmostBay) {
+      rightmostBay = bay.x;
+      lastSafe = bay.isSafe;
+    }
   }
   for (const bay of state.ambient.busStops) {
     if (bay.x + STOP_BAY_WIDTH < -120) {
       bay.x = Math.max(WIDTH + 120, rightmostBay + STOP_BAY_SPACING);
       rightmostBay = bay.x;
       bay.number = state.ambient.nextStopNumber++;
+      // Balanced mix so players consistently read and choose between safe & unsafe stops
+      bay.isSafe = Math.random() < (lastSafe ? 0.35 : 0.72);
+      lastSafe = bay.isSafe;
+      bay.resolved = false;
+      bay.dwellTimer = 0;
+      bay.flickerPhase = Math.random() * Math.PI * 2;
     }
   }
 
@@ -471,17 +496,31 @@ function rectsOverlap(a, b) {
   );
 }
 
-function isBusInsideBay(bus) {
-  return state.ambient.busStops.some((bay) => {
-    const insideX = bus.x > bay.x - 10 && bus.x < bay.x + STOP_BAY_WIDTH + 10;
-    const insideY = bus.y <= ROAD_TOP + LANE_HEIGHT * 0.55;
-    return insideX && insideY;
-  });
+function getCurrentBusBay(bus) {
+  return (
+    state.ambient.busStops.find((bay) => {
+      const insideX = bus.x > bay.x - 10 && bus.x < bay.x + STOP_BAY_WIDTH + 10;
+      const insideY = bus.y <= ROAD_TOP + LANE_HEIGHT * 0.65;
+      return insideX && insideY;
+    }) || null
+  );
 }
 
-function computeSafetyStatus(bus) {
+function showNotice(text, color = "#e2e8f0", duration = 2.0) {
+  state.notice = { text, color, life: duration, maxLife: duration };
+}
+
+function computeSafetyStatus(bus, activeBay) {
   if (bus.health <= 1) {
     return SafetyStatus.CRITICAL;
+  }
+
+  if (activeBay && !activeBay.isSafe) {
+    return SafetyStatus.DANGER;
+  }
+
+  if (activeBay && activeBay.isSafe && bus.stopState === StopState.IN_BAY) {
+    return SafetyStatus.SAFE;
   }
 
   let minThreatDist = Infinity;
@@ -572,17 +611,56 @@ function updatePlaying(dt) {
     bus.speed = Math.max(targetSpeed, bus.speed - accelRate * dt);
   }
 
-  // Update stopState variable
+  // Update stopState variable & handle safe/unsafe stop choices
+  const activeBay = getCurrentBusBay(bus);
   if (bus.speed <= 2) {
-    bus.stopState = isBusInsideBay(bus) ? StopState.IN_BAY : StopState.STOPPED;
+    bus.stopState = activeBay ? StopState.IN_BAY : StopState.STOPPED;
   } else if (bus.isStopped) {
     bus.stopState = StopState.BRAKING;
   } else {
     bus.stopState = StopState.MOVING;
   }
 
+  if (activeBay && !activeBay.resolved && bus.stopState === StopState.IN_BAY) {
+    activeBay.dwellTimer += dt;
+    if (activeBay.dwellTimer >= 0.35) {
+      activeBay.resolved = true;
+      if (activeBay.isSafe) {
+        state.score += 150;
+        if (bus.health < bus.maxHealth) {
+          bus.health += 1;
+          showNotice(`SAFE STOP S${activeBay.number}  +150  +1 HULL`, "#6ee7b7", 2.2);
+        } else {
+          showNotice(`SAFE STOP S${activeBay.number}  +150`, "#6ee7b7", 2.0);
+        }
+        spawnSparks(bus.x, bus.y - 12, "#6ee7b7", 14);
+      } else {
+        bus.health -= 1;
+        bus.invulnTimer = 1.4;
+        state.screenShake = 14;
+        state.flashAlpha = 0.52;
+        spawnSparks(bus.x, bus.y - 10, "#ef4444", 22);
+        showNotice(`UNSAFE STOP S${activeBay.number}!  -1 HULL`, "#f87171", 2.2);
+        if (bus.health <= 0) {
+          setState(GameState.LOSE);
+          return;
+        }
+      }
+    }
+  } else if (activeBay && !activeBay.resolved) {
+    activeBay.dwellTimer = Math.max(0, activeBay.dwellTimer - dt * 0.5);
+  }
+
+  // Decay floating notice
+  if (state.notice) {
+    state.notice.life -= dt;
+    if (state.notice.life <= 0) {
+      state.notice = null;
+    }
+  }
+
   // Update safetyStatus variable
-  bus.safetyStatus = computeSafetyStatus(bus);
+  bus.safetyStatus = computeSafetyStatus(bus, activeBay);
 
   const driveSpeed = bus.speed;
   state.distanceRemaining = Math.max(0, state.distanceRemaining - driveSpeed * dt);
@@ -874,9 +952,22 @@ function drawBusStopBays() {
     const bx = bay.x;
     const by = ROAD_TOP - STOP_BAY_DEPTH;
     const taper = 38;
+    const safe = bay.isSafe;
+
+    // Steady bright lighting for SAFE stops; erratic stuttering blackout flicker for UNSAFE stops
+    let lightLevel = 1;
+    if (safe) {
+      lightLevel = 0.94 + 0.06 * Math.sin(state.totalTime * 2.2 + bay.flickerPhase);
+    } else {
+      const stutter =
+        Math.sin(state.totalTime * 17.5 + bay.flickerPhase) *
+        Math.sin(state.totalTime * 43.1 + bay.flickerPhase * 1.7);
+      const blackout = Math.sin(state.totalTime * 3.4 + bay.flickerPhase) < -0.58;
+      lightLevel = blackout ? 0.08 : stutter > 0.25 ? 0.85 : 0.22;
+    }
 
     // Carved-out asphalt pullover bay with angled entry/exit tapers
-    ctx.fillStyle = "#131822";
+    ctx.fillStyle = safe ? "#161f26" : "#111218";
     ctx.beginPath();
     ctx.moveTo(bx - taper, ROAD_TOP + 2);
     ctx.lineTo(bx, by);
@@ -886,11 +977,13 @@ function drawBusStopBays() {
     ctx.fill();
 
     // Concrete curb along back of bay
-    ctx.fillStyle = "#262c38";
+    ctx.fillStyle = safe ? "#303d48" : "#221c22";
     ctx.fillRect(bx - 2, by - 5, STOP_BAY_WIDTH + 4, 6);
 
-    // Amber dashed bay boundary marking along road edge
-    ctx.strokeStyle = "rgba(214, 168, 72, 0.55)";
+    // Bay boundary marking along road edge (crisp emerald-amber for safe, faded crimson for unsafe)
+    ctx.strokeStyle = safe
+      ? `rgba(110, 231, 183, ${bay.resolved ? 0.35 : 0.72})`
+      : `rgba(218, 68, 78, ${(bay.resolved ? 0.22 : 0.55) * (0.55 + 0.45 * lightLevel)})`;
     ctx.lineWidth = 2.5;
     ctx.setLineDash([12, 8]);
     ctx.beginPath();
@@ -900,7 +993,9 @@ function drawBusStopBays() {
     ctx.setLineDash([]);
 
     // Solid bay perimeter outline
-    ctx.strokeStyle = "rgba(214, 168, 72, 0.35)";
+    ctx.strokeStyle = safe
+      ? `rgba(110, 231, 183, ${bay.resolved ? 0.25 : 0.45})`
+      : "rgba(185, 55, 65, 0.28)";
     ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.moveTo(bx - taper, ROAD_TOP);
@@ -909,37 +1004,42 @@ function drawBusStopBays() {
     ctx.lineTo(bx + STOP_BAY_WIDTH + taper, ROAD_TOP);
     ctx.stroke();
 
-    // Subtle "BUS STOP" stencil painted inside bay
+    // Pavement stencil inside bay
     ctx.save();
     ctx.font = 'bold 12px "Courier New", Courier, monospace';
-    ctx.fillStyle = "rgba(220, 188, 112, 0.38)";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText("BUS STOP", bx + STOP_BAY_WIDTH / 2, by + STOP_BAY_DEPTH * 0.56);
+    if (safe) {
+      ctx.fillStyle = `rgba(134, 239, 198, ${0.52 * lightLevel})`;
+      ctx.fillText(bay.resolved ? "CLEARED" : "SAFE STOP", bx + STOP_BAY_WIDTH / 2, by + STOP_BAY_DEPTH * 0.56);
+    } else {
+      ctx.fillStyle = `rgba(220, 120, 125, ${0.28 + 0.2 * lightLevel})`;
+      ctx.fillText(bay.resolved ? "AVOIDED" : "BUS STOP", bx + STOP_BAY_WIDTH / 2, by + STOP_BAY_DEPTH * 0.56);
+    }
     ctx.restore();
 
-    // Shelter flicker (eerie fluorescent hum)
-    const flicker =
-      0.86 +
-      0.14 *
-        Math.sin(state.totalTime * 6.4 + bay.flickerPhase) *
-        Math.sin(state.totalTime * 19.3 + bay.flickerPhase);
-
-    // Shelter warm-cool light spill on bay asphalt
+    // Light spill onto bay asphalt & top lane
     const shelterCx = bx + STOP_BAY_WIDTH * 0.48;
+    const spillRadius = safe ? 128 : 92;
     const spill = ctx.createRadialGradient(
       shelterCx,
       by + 2,
       8,
       shelterCx,
-      by + 16,
-      96
+      by + 18,
+      spillRadius
     );
-    spill.addColorStop(0, `rgba(190, 215, 210, ${0.22 * flicker})`);
-    spill.addColorStop(0.55, `rgba(140, 175, 175, ${0.07 * flicker})`);
-    spill.addColorStop(1, "rgba(140, 175, 175, 0)");
+    if (safe) {
+      spill.addColorStop(0, `rgba(180, 248, 224, ${0.34 * lightLevel})`);
+      spill.addColorStop(0.5, `rgba(110, 220, 185, ${0.14 * lightLevel})`);
+      spill.addColorStop(1, "rgba(110, 220, 185, 0)");
+    } else {
+      spill.addColorStop(0, `rgba(235, 110, 92, ${0.24 * lightLevel})`);
+      spill.addColorStop(0.5, `rgba(165, 58, 62, ${0.09 * lightLevel})`);
+      spill.addColorStop(1, "rgba(165, 58, 62, 0)");
+    }
     ctx.fillStyle = spill;
-    ctx.fillRect(bx - 30, by - 40, STOP_BAY_WIDTH + 60, STOP_BAY_DEPTH + 90);
+    ctx.fillRect(bx - 55, by - 48, STOP_BAY_WIDTH + 110, STOP_BAY_DEPTH + 125);
 
     // Bus shelter structure (dark metal frame + dim glass back)
     const sw = 88;
@@ -947,7 +1047,7 @@ function drawBusStopBays() {
     const sx = shelterCx - sw / 2;
     const sy = by - sh - 4;
 
-    ctx.fillStyle = "rgba(28, 38, 52, 0.72)";
+    ctx.fillStyle = safe ? "rgba(38, 62, 68, 0.78)" : "rgba(22, 16, 22, 0.88)";
     ctx.fillRect(sx + 4, sy + 6, sw - 8, sh - 8);
 
     // Frame posts
@@ -960,11 +1060,40 @@ function drawBusStopBays() {
     ctx.fillStyle = "#1e222a";
     ctx.fillRect(sx + 16, sy + sh - 12, sw - 32, 4);
 
-    // Roof overhang + fluorescent tube
+    if (safe) {
+      // Calm passenger silhouette waiting under the clearly lit shelter
+      ctx.fillStyle = "rgba(15, 22, 30, 0.85)";
+      ctx.beginPath();
+      ctx.arc(shelterCx - 16, sy + sh - 22, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillRect(shelterCx - 20, sy + sh - 18, 8, 12);
+    } else if (lightLevel < 0.35) {
+      // Eerie red eyes peering from the dark flickering shelter
+      ctx.save();
+      ctx.fillStyle = "rgba(255, 58, 72, 0.9)";
+      ctx.shadowColor = "rgba(255, 38, 52, 0.9)";
+      ctx.shadowBlur = 8;
+      ctx.beginPath();
+      ctx.arc(shelterCx + 14, sy + sh - 20, 2, 0, Math.PI * 2);
+      ctx.arc(shelterCx + 22, sy + sh - 20, 2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Roof overhang + overhead fluorescent tube
     ctx.fillStyle = "#141923";
     ctx.fillRect(sx - 6, sy, sw + 12, 6);
-    ctx.fillStyle = `rgba(215, 240, 232, ${0.75 * flicker})`;
-    ctx.fillRect(sx + 12, sy + 6, sw - 24, 2.5);
+    if (safe) {
+      ctx.shadowColor = "rgba(167, 243, 208, 0.85)";
+      ctx.shadowBlur = 10;
+      ctx.fillStyle = `rgba(218, 255, 240, ${0.95 * lightLevel})`;
+    } else {
+      ctx.shadowColor = "rgba(248, 113, 113, 0.6)";
+      ctx.shadowBlur = 6 * lightLevel;
+      ctx.fillStyle = `rgba(255, 168, 148, ${0.85 * lightLevel})`;
+    }
+    ctx.fillRect(sx + 12, sy + 6, sw - 24, 3);
+    ctx.shadowBlur = 0;
 
     // Bus stop sign post on the right side of bay
     const postX = bx + STOP_BAY_WIDTH - 22;
@@ -972,15 +1101,35 @@ function drawBusStopBays() {
     ctx.fillStyle = "#1e2430";
     ctx.fillRect(postX - 1.5, postBaseY - 54, 3, 54);
 
+    // Beacon dot on top of signpost
+    if (safe) {
+      ctx.fillStyle = "#34d399";
+      ctx.shadowColor = "rgba(52, 211, 153, 0.9)";
+      ctx.shadowBlur = 10;
+      ctx.beginPath();
+      ctx.arc(postX, postBaseY - 67, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.fillStyle = `rgba(239, 68, 68, ${0.25 + 0.75 * lightLevel})`;
+      ctx.shadowColor = "rgba(239, 68, 68, 0.85)";
+      ctx.shadowBlur = 8 * lightLevel;
+      ctx.beginPath();
+      ctx.arc(postX, postBaseY - 67, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.shadowBlur = 0;
+
     // Sign plate
-    ctx.fillStyle = "#222f44";
+    ctx.fillStyle = safe ? "#16302d" : "#2b161b";
     ctx.fillRect(postX - 12, postBaseY - 62, 24, 18);
-    ctx.strokeStyle = "rgba(215, 190, 110, 0.72)";
+    ctx.strokeStyle = safe
+      ? "rgba(110, 231, 183, 0.85)"
+      : `rgba(239, 68, 68, ${0.35 + 0.55 * lightLevel})`;
     ctx.lineWidth = 1.2;
     ctx.strokeRect(postX - 12, postBaseY - 62, 24, 18);
 
     ctx.font = 'bold 8px "Courier New", Courier, monospace';
-    ctx.fillStyle = "rgba(235, 220, 175, 0.88)";
+    ctx.fillStyle = safe ? "#d1fae5" : `rgba(254, 202, 202, ${0.45 + 0.5 * lightLevel})`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText(`S${bay.number}`, postX, postBaseY - 53);
@@ -1352,6 +1501,18 @@ function drawHUD() {
   ctx.textAlign = "center";
   ctx.fillStyle = "rgba(180, 195, 218, 0.72)";
   ctx.fillText(`${Math.ceil(state.distanceRemaining)}m`, WIDTH / 2, 38);
+
+  if (state.notice) {
+    const alpha = Math.min(1, state.notice.life / (state.notice.maxLife * 0.45));
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, alpha);
+    ctx.font = 'bold 16px "Courier New", Courier, monospace';
+    ctx.fillStyle = state.notice.color;
+    ctx.shadowColor = "rgba(0, 0, 0, 0.9)";
+    ctx.shadowBlur = 10;
+    ctx.fillText(state.notice.text, WIDTH / 2, 74);
+    ctx.restore();
+  }
 
   ctx.textAlign = "right";
   ctx.fillStyle = "rgba(210, 222, 240, 0.88)";
