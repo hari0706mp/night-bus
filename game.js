@@ -482,6 +482,7 @@ function updateHighwayWorld(dt, roadSpeed) {
       lastSafe = bay.isSafe;
       bay.resolved = false;
       bay.missed = false;
+      bay.blockerSpawned = false;
       bay.dwellTimer = 0;
       bay.flickerPhase = Math.random() * Math.PI * 2;
     }
@@ -503,16 +504,46 @@ function updateHighwayWorld(dt, roadSpeed) {
   }
 }
 
-function spawnHazard() {
-  const lane = Math.floor(Math.random() * LANE_COUNT);
-  const type = Math.random() < 0.5 ? "phantom" : "barrier";
+function spawnHazard(options = {}) {
+  const roll = Math.random();
+  const type = options.type || (roll < 0.38 ? "traffic" : roll < 0.7 ? "barrier" : "phantom");
+  const lane = options.lane !== undefined ? options.lane : Math.floor(Math.random() * LANE_COUNT);
+
+  const dims =
+    type === "traffic"
+      ? { width: 68, height: 30 }
+      : type === "barrier"
+      ? { width: 48, height: 26 }
+      : { width: 38, height: 28 };
+
+  const minY = options.patrolMinY !== undefined ? options.patrolMinY : ROAD_TOP + dims.height / 2 + 6;
+  const maxY = options.patrolMaxY !== undefined ? options.patrolMaxY : ROAD_BOTTOM - dims.height / 2 - 6;
+
+  const isPatrol = options.patrol !== undefined ? options.patrol : state.level >= 2;
+  const patrolSpeed =
+    options.patrolSpeed !== undefined
+      ? options.patrolSpeed
+      : type === "traffic"
+      ? 45 + Math.random() * 45
+      : type === "barrier"
+      ? 68 + Math.random() * 42
+      : 82 + Math.random() * 55;
+
   state.hazards.push({
-    x: WIDTH + 70,
-    y: getLaneCenterY(lane),
-    width: type === "phantom" ? 36 : 46,
-    height: type === "phantom" ? 28 : 26,
-    speed: state.baseSpeed * (type === "phantom" ? 1.18 : 1.0),
+    x: options.x !== undefined ? options.x : WIDTH + 80,
+    y: options.y !== undefined ? options.y : getLaneCenterY(lane),
+    width: dims.width,
+    height: dims.height,
+    speed:
+      options.speed !== undefined
+        ? options.speed
+        : state.baseSpeed * (type === "traffic" ? 1.24 : type === "phantom" ? 1.12 : 1.0),
     type,
+    patrol: isPatrol,
+    patrolDir: Math.random() < 0.5 ? -1 : 1,
+    patrolSpeed,
+    patrolMinY: minY,
+    patrolMaxY: maxY,
     pulsePhase: Math.random() * Math.PI * 2,
   });
 }
@@ -859,27 +890,60 @@ function updatePlaying(dt) {
     }
   }
 
-  // Spawn hazards while moving and before the stop (disabled during Level 1 training)
+  // Spawn patrolling road blockers on Level 2 (never on Level 1 training)
   if (!state.isTraining && driveSpeed > 25) {
     state.spawnTimer -= dt;
-    if (state.spawnTimer <= 0 && state.distanceRemaining > 260) {
+    if (state.spawnTimer <= 0) {
       spawnHazard();
-      const minInterval = Math.max(0.55, 1.25 - (state.level - 1) * 0.22);
-      state.spawnTimer = minInterval + Math.random() * 0.55;
+      state.spawnTimer = 1.05 + Math.random() * 0.7;
+    }
+
+    // Spawn a dedicated patrolling blocker guarding approaching safe stops in Level 2
+    if (state.level >= 2) {
+      for (const bay of state.ambient.busStops) {
+        if (bay.isSafe && !bay.resolved && !bay.blockerSpawned && bay.x < WIDTH + 40 && bay.x > WIDTH - 90) {
+          bay.blockerSpawned = true;
+          const guardTypes = ["barrier", "phantom", "traffic"];
+          const guardType = guardTypes[Math.floor(Math.random() * guardTypes.length)];
+          spawnHazard({
+            type: guardType,
+            x: bay.x + STOP_BAY_WIDTH * 0.35,
+            y: getLaneCenterY(0),
+            patrol: true,
+            patrolMinY: ROAD_TOP + 22,
+            patrolMaxY: getLaneCenterY(1) + 12,
+            patrolSpeed: guardType === "traffic" ? 58 : 78,
+            speed: state.baseSpeed * 1.02,
+          });
+        }
+      }
     }
   }
 
-  // Update hazards & collisions
+  // Update hazards (horizontal travel + vertical patrolling across lanes)
   for (let i = state.hazards.length - 1; i >= 0; i--) {
     const hazard = state.hazards[i];
     const hazardSpeed =
-      hazard.type === "phantom"
-        ? Math.max(95, driveSpeed * 1.18)
+      hazard.type === "traffic"
+        ? Math.max(115, driveSpeed * 1.24)
+        : hazard.type === "phantom"
+        ? Math.max(90, driveSpeed * 1.12)
         : driveSpeed;
     hazard.x -= hazardSpeed * dt;
     hazard.pulsePhase += dt * 4.5;
 
-    if (hazard.x + hazard.width < -60) {
+    if (hazard.patrol) {
+      hazard.y += hazard.patrolDir * hazard.patrolSpeed * dt;
+      if (hazard.y <= hazard.patrolMinY) {
+        hazard.y = hazard.patrolMinY;
+        hazard.patrolDir = 1;
+      } else if (hazard.y >= hazard.patrolMaxY) {
+        hazard.y = hazard.patrolMaxY;
+        hazard.patrolDir = -1;
+      }
+    }
+
+    if (hazard.x + hazard.width < -80) {
       state.hazards.splice(i, 1);
       continue;
     }
@@ -887,6 +951,8 @@ function updatePlaying(dt) {
     if (bus.invulnTimer <= 0 && rectsOverlap(bus, hazard)) {
       bus.health -= 1;
       bus.invulnTimer = 1.25;
+      state.entity.proximity = Math.min(1, state.entity.proximity + 0.08);
+      state.entity.surgeTimer = 0.45;
       state.screenShake = 12;
       state.flashAlpha = 0.45;
       spawnSparks(hazard.x, hazard.y, "#e03e4d", 18);
@@ -1710,28 +1776,105 @@ function drawClickRipple() {
 
 function drawHazards() {
   for (const h of state.hazards) {
-    if (h.type === "phantom") {
+    ctx.save();
+    if (h.type === "traffic") {
+      const hw = h.width / 2;
+      const hh = h.height / 2;
+
+      // Oncoming cold headlight cones pointing left
+      const beam = ctx.createLinearGradient(h.x - hw, h.y, h.x - hw - 135, h.y);
+      beam.addColorStop(0, "rgba(215, 232, 255, 0.28)");
+      beam.addColorStop(1, "rgba(215, 232, 255, 0)");
+      ctx.fillStyle = beam;
+      ctx.beginPath();
+      ctx.moveTo(h.x - hw, h.y - 9);
+      ctx.lineTo(h.x - hw - 135, h.y - 34);
+      ctx.lineTo(h.x - hw - 135, h.y + 34);
+      ctx.lineTo(h.x - hw, h.y + 9);
+      ctx.closePath();
+      ctx.fill();
+
+      // Car shadow
+      ctx.fillStyle = "rgba(0, 0, 0, 0.5)";
+      ctx.beginPath();
+      ctx.roundRect(h.x - hw + 2, h.y + hh - 4, h.width - 4, 7, 3);
+      ctx.fill();
+
+      // Sedan silhouette
+      ctx.fillStyle = "#1d2432";
+      ctx.beginPath();
+      ctx.roundRect(h.x - hw, h.y - hh, h.width, h.height, 6);
+      ctx.fill();
+      ctx.strokeStyle = "rgba(130, 148, 178, 0.35)";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      // Cabin roof & windshield
+      ctx.fillStyle = "#2b3548";
+      ctx.beginPath();
+      ctx.roundRect(h.x - 14, h.y - hh + 4, 30, h.height - 8, 4);
+      ctx.fill();
+      ctx.fillStyle = "#101824";
+      ctx.fillRect(h.x - 18, h.y - hh + 5, 6, h.height - 10);
+
+      // Front cold headlights
+      ctx.fillStyle = "#e0f2fe";
+      ctx.shadowColor = "rgba(186, 230, 253, 0.9)";
+      ctx.shadowBlur = 8;
+      ctx.fillRect(h.x - hw - 1, h.y - 10, 3, 5);
+      ctx.fillRect(h.x - hw - 1, h.y + 5, 3, 5);
+      ctx.shadowBlur = 0;
+
+      // Rear dim red taillights
+      ctx.fillStyle = "#dc2626";
+      ctx.fillRect(h.x + hw - 2, h.y - 10, 2.5, 5);
+      ctx.fillRect(h.x + hw - 2, h.y + 5, 2.5, 5);
+    } else if (h.type === "phantom") {
       const pulse = 0.65 + 0.35 * Math.sin(h.pulsePhase);
-      ctx.fillStyle = "rgba(18, 12, 22, 0.92)";
+
+      // Trailing shadow aura
+      const aura = ctx.createRadialGradient(h.x, h.y, 4, h.x, h.y, 28);
+      aura.addColorStop(0, "rgba(10, 4, 14, 0.85)");
+      aura.addColorStop(1, "rgba(10, 4, 14, 0)");
+      ctx.fillStyle = aura;
+      ctx.beginPath();
+      ctx.arc(h.x, h.y, 28, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = "rgba(16, 8, 22, 0.95)";
       ctx.beginPath();
       ctx.ellipse(h.x, h.y, h.width / 2, h.height / 2, 0, 0, Math.PI * 2);
       ctx.fill();
 
       ctx.fillStyle = `rgba(235, 52, 68, ${pulse})`;
-      ctx.shadowColor = "rgba(235, 52, 68, 0.85)";
-      ctx.shadowBlur = 10;
+      ctx.shadowColor = "rgba(235, 52, 68, 0.9)";
+      ctx.shadowBlur = 11;
       ctx.beginPath();
       ctx.arc(h.x - 6, h.y - 3, 2.8, 0, Math.PI * 2);
       ctx.arc(h.x + 6, h.y - 3, 2.8, 0, Math.PI * 2);
       ctx.fill();
       ctx.shadowBlur = 0;
     } else {
-      ctx.fillStyle = "#2b1d20";
-      ctx.fillRect(h.x - h.width / 2, h.y - h.height / 2, h.width, h.height);
-      ctx.fillStyle = "#b8353f";
+      // Patrolling road barricade with pulsing amber hazard beacon
+      const beacon = 0.45 + 0.55 * Math.abs(Math.sin(h.pulsePhase * 1.4));
+      ctx.fillStyle = "#24191c";
+      ctx.beginPath();
+      ctx.roundRect(h.x - h.width / 2, h.y - h.height / 2, h.width, h.height, 3);
+      ctx.fill();
+
+      ctx.fillStyle = "#c43843";
       ctx.fillRect(h.x - h.width / 2 + 4, h.y - h.height / 2 + 4, h.width - 8, 5);
       ctx.fillRect(h.x - h.width / 2 + 4, h.y + h.height / 2 - 9, h.width - 8, 5);
+
+      ctx.fillStyle = `rgba(251, 191, 36, ${beacon})`;
+      ctx.shadowColor = "rgba(251, 191, 36, 0.9)";
+      ctx.shadowBlur = 10;
+      ctx.beginPath();
+      ctx.arc(h.x, h.y, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.shadowBlur = 0;
     }
+    ctx.restore();
   }
 }
 
