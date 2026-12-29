@@ -197,6 +197,7 @@ function createInitialState(level = 1) {
       maxHealth: 3,
       health: 3,
       invulnTimer: 0,
+      slowdownTimer: 0,
       headlightFlicker: 1,
     },
     entity: {
@@ -565,6 +566,47 @@ function spawnSparks(x, y, color, count = 14) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Sprite Hitboxes & Unified Collision Detection
+// ---------------------------------------------------------------------------
+function getBusHitbox(bus) {
+  return {
+    x: bus.x,
+    y: bus.y,
+    width: bus.width - 8,
+    height: bus.height - 6,
+  };
+}
+
+function getHazardHitbox(hazard) {
+  return {
+    x: hazard.x,
+    y: hazard.y,
+    width: hazard.width - 4,
+    height: hazard.height - 4,
+  };
+}
+
+function getBayHitbox(bay) {
+  const height = LANE_HEIGHT * 0.72 + STOP_BAY_DEPTH;
+  return {
+    x: bay.x + STOP_BAY_WIDTH / 2,
+    y: ROAD_TOP - STOP_BAY_DEPTH + height / 2,
+    width: STOP_BAY_WIDTH + 20,
+    height,
+  };
+}
+
+function getEntityHitbox(ent) {
+  const scale = 0.72 + ent.proximity * 0.52;
+  return {
+    x: ent.x + 2 * scale,
+    y: ent.y,
+    width: 30 * scale,
+    height: 44 * scale,
+  };
+}
+
 function rectsOverlap(a, b) {
   return (
     a.x - a.width / 2 < b.x + b.width / 2 &&
@@ -575,12 +617,9 @@ function rectsOverlap(a, b) {
 }
 
 function getCurrentBusBay(bus) {
+  const busBox = getBusHitbox(bus);
   return (
-    state.ambient.busStops.find((bay) => {
-      const insideX = bus.x > bay.x - 10 && bus.x < bay.x + STOP_BAY_WIDTH + 10;
-      const insideY = bus.y <= ROAD_TOP + LANE_HEIGHT * 0.65;
-      return insideX && insideY;
-    }) || null
+    state.ambient.busStops.find((bay) => rectsOverlap(busBox, getBayHitbox(bay))) || null
   );
 }
 
@@ -681,9 +720,11 @@ function updateShadowEntity(dt, activeBay) {
   const repelOffset = ent.repelTimer > 0 ? -Math.sin(ent.repelTimer * Math.PI * 1.4) * 18 : 0;
   ent.x = farX + (closeX - farX) * ent.proximity + surgeBoost + repelOffset;
 
-  // Entity catches the bus! (Disabled in Level 1 training)
-  if (!state.isTraining && ent.proximity >= 1 && !ent.caught) {
+  // Entity sprite collision with bus (Disabled in Level 1 training)
+  const caughtByOverlap = rectsOverlap(getBusHitbox(bus), getEntityHitbox(ent));
+  if (!state.isTraining && (ent.proximity >= 1 || caughtByOverlap) && !ent.caught) {
     ent.caught = true;
+    ent.proximity = 1;
     state.loseReason = "caught";
     state.flashAlpha = 0.7;
     state.screenShake = 18;
@@ -756,10 +797,14 @@ function updatePlaying(dt) {
   if (bus.invulnTimer > 0) {
     bus.invulnTimer = Math.max(0, bus.invulnTimer - dt);
   }
+  if (bus.slowdownTimer > 0) {
+    bus.slowdownTimer = Math.max(0, bus.slowdownTimer - dt);
+  }
 
-  // Smooth acceleration / braking for custom speed & stopState variables
-  const targetSpeed = bus.isStopped ? 0 : bus.maxSpeed;
-  const accelRate = bus.isStopped ? 520 : 320;
+  // Smooth acceleration / braking (blocker hits temporarily cap speed)
+  const speedCap = bus.slowdownTimer > 0 ? bus.maxSpeed * 0.45 : bus.maxSpeed;
+  const targetSpeed = bus.isStopped ? 0 : speedCap;
+  const accelRate = bus.isStopped ? 520 : bus.slowdownTimer > 0 ? 180 : 320;
   if (bus.speed < targetSpeed) {
     bus.speed = Math.min(targetSpeed, bus.speed + accelRate * dt);
   } else if (bus.speed > targetSpeed) {
@@ -948,14 +993,18 @@ function updatePlaying(dt) {
       continue;
     }
 
-    if (bus.invulnTimer <= 0 && rectsOverlap(bus, hazard)) {
+    if (bus.invulnTimer <= 0 && rectsOverlap(getBusHitbox(bus), getHazardHitbox(hazard))) {
       bus.health -= 1;
       bus.invulnTimer = 1.25;
-      state.entity.proximity = Math.min(1, state.entity.proximity + 0.08);
-      state.entity.surgeTimer = 0.45;
-      state.screenShake = 12;
-      state.flashAlpha = 0.45;
-      spawnSparks(hazard.x, hazard.y, "#e03e4d", 18);
+      // Hitting a blocker slows the bus and lets the pursuer close in
+      bus.slowdownTimer = 1.6;
+      bus.speed = Math.min(bus.speed, bus.maxSpeed * 0.42);
+      state.entity.proximity = Math.min(1, state.entity.proximity + 0.12);
+      state.entity.surgeTimer = 0.7;
+      state.screenShake = 13;
+      state.flashAlpha = 0.48;
+      spawnSparks(hazard.x, hazard.y, "#fb923c", 20);
+      showNotice("HIT BLOCKER! SLOWED  •  SHADOW CLOSING IN", "#fb923c", 1.8);
       state.hazards.splice(i, 1);
 
       if (bus.health <= 0) {
@@ -2011,8 +2060,12 @@ function drawHUD() {
   ctx.fillText(`HULL ${hearts}`, 20, 66);
 
   const kmh = Math.round(state.bus.speed * 0.28);
-  ctx.fillStyle = "rgba(195, 210, 232, 0.82)";
-  ctx.fillText(`SPEED ${kmh} KM/H`, 126, 66);
+  ctx.fillStyle = state.bus.slowdownTimer > 0 ? "#fb923c" : "rgba(195, 210, 232, 0.82)";
+  ctx.fillText(
+    state.bus.slowdownTimer > 0 ? `SPEED ${kmh} (SLOW)` : `SPEED ${kmh} KM/H`,
+    126,
+    66
+  );
 
   const stopLabel = state.bus.stopState.replace("-", " ").toUpperCase();
   const stopColors = {
