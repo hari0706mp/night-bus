@@ -20,6 +20,20 @@ const GameState = Object.freeze({
   LOSE: "lose",
 });
 
+const StopState = Object.freeze({
+  MOVING: "moving",
+  BRAKING: "braking",
+  STOPPED: "stopped",
+  IN_BAY: "in-bay",
+});
+
+const SafetyStatus = Object.freeze({
+  SAFE: "safe",
+  CAUTION: "caution",
+  DANGER: "danger",
+  CRITICAL: "critical",
+});
+
 // Single-screen dark highway layout constants
 const HORIZON_Y = 258;
 const SHOULDER_TOP = 312;
@@ -125,12 +139,17 @@ function createInitialState(level = 1) {
       x: 205,
       y: getLaneCenterY(1),
       targetY: null,
-      width: 118,
-      height: 38,
+      laneIndex: 1,
+      tilt: 0,
+      width: 124,
+      height: 40,
       vx: 0,
       vy: 0,
-      currentSpeed: 260 + (level - 1) * 55,
+      speed: 260 + (level - 1) * 55,
+      maxSpeed: 260 + (level - 1) * 55,
       isStopped: false,
+      stopState: StopState.MOVING,
+      safetyStatus: SafetyStatus.SAFE,
       maxHealth: 3,
       health: 3,
       invulnTimer: 0,
@@ -216,6 +235,8 @@ function returnToMenu() {
 // Expose state helpers cleanly for debugging or future extensions
 window.NightBus = {
   GameState,
+  StopState,
+  SafetyStatus,
   getState: () => state,
   setState,
   startNewGame,
@@ -450,6 +471,33 @@ function rectsOverlap(a, b) {
   );
 }
 
+function isBusInsideBay(bus) {
+  return state.ambient.busStops.some((bay) => {
+    const insideX = bus.x > bay.x - 10 && bus.x < bay.x + STOP_BAY_WIDTH + 10;
+    const insideY = bus.y <= ROAD_TOP + LANE_HEIGHT * 0.55;
+    return insideX && insideY;
+  });
+}
+
+function computeSafetyStatus(bus) {
+  if (bus.health <= 1) {
+    return SafetyStatus.CRITICAL;
+  }
+
+  let minThreatDist = Infinity;
+  for (const h of state.hazards) {
+    const dx = h.x - bus.x;
+    const dy = Math.abs(h.y - bus.y);
+    if (dx > -40 && dx < 380 && dy < 52) {
+      minThreatDist = Math.min(minThreatDist, dx);
+    }
+  }
+
+  if (minThreatDist < 165) return SafetyStatus.DANGER;
+  if (minThreatDist < 310 || bus.health === 2) return SafetyStatus.CAUTION;
+  return SafetyStatus.SAFE;
+}
+
 function updatePlaying(dt) {
   if (keysJustPressed.has("Escape")) {
     returnToMenu();
@@ -467,32 +515,44 @@ function updatePlaying(dt) {
 
   const bus = state.bus;
 
-  // Vertical steering (W/S or ArrowUp/ArrowDown overrides mouse target)
+  // Smooth vertical lane/route steering (W/S or ArrowUp/ArrowDown overrides mouse target)
   let moveY = 0;
   if (keysHeld.has("KeyW") || keysHeld.has("ArrowUp")) moveY -= 1;
   if (keysHeld.has("KeyS") || keysHeld.has("ArrowDown")) moveY += 1;
 
-  const verticalSpeed = 230;
+  const maxVerticalSpeed = 240;
+  let desiredVy = 0;
   if (moveY !== 0) {
     bus.targetY = null;
-    bus.vy = moveY * verticalSpeed;
+    desiredVy = moveY * maxVerticalSpeed;
   } else if (bus.targetY !== null) {
     const diff = bus.targetY - bus.y;
-    if (Math.abs(diff) <= 3) {
+    if (Math.abs(diff) <= 2.5) {
       bus.y = bus.targetY;
-      bus.vy = 0;
       bus.targetY = null;
+      desiredVy = 0;
     } else {
-      bus.vy = Math.sign(diff) * Math.min(verticalSpeed, Math.abs(diff) * 8);
+      desiredVy = Math.sign(diff) * Math.min(maxVerticalSpeed, Math.abs(diff) * 7.5);
     }
-  } else {
-    bus.vy = 0;
   }
+
+  // Ease velocity smoothly for weighty coach feel
+  const steerResponsiveness = Math.min(1, dt * 11);
+  bus.vy += (desiredVy - bus.vy) * steerResponsiveness;
+  if (Math.abs(bus.vy) < 1 && desiredVy === 0) bus.vy = 0;
 
   bus.vx = 0;
   bus.y = Math.max(
     ROAD_TOP + bus.height / 2 + 6,
     Math.min(ROAD_BOTTOM - bus.height / 2 - 6, bus.y + bus.vy * dt)
+  );
+
+  // Subtle tilt into lane changes & track nearest lane index
+  const targetTilt = (bus.vy / maxVerticalSpeed) * 0.045;
+  bus.tilt += (targetTilt - bus.tilt) * Math.min(1, dt * 10);
+  bus.laneIndex = Math.max(
+    0,
+    Math.min(LANE_COUNT - 1, Math.floor((bus.y - ROAD_TOP) / LANE_HEIGHT))
   );
 
   // Subtle headlight flicker
@@ -503,16 +563,28 @@ function updatePlaying(dt) {
     bus.invulnTimer = Math.max(0, bus.invulnTimer - dt);
   }
 
-  // Smooth acceleration / braking for stop control
-  const targetSpeed = bus.isStopped ? 0 : state.baseSpeed;
-  const accelRate = bus.isStopped ? 520 : 340;
-  if (bus.currentSpeed < targetSpeed) {
-    bus.currentSpeed = Math.min(targetSpeed, bus.currentSpeed + accelRate * dt);
-  } else if (bus.currentSpeed > targetSpeed) {
-    bus.currentSpeed = Math.max(targetSpeed, bus.currentSpeed - accelRate * dt);
+  // Smooth acceleration / braking for custom speed & stopState variables
+  const targetSpeed = bus.isStopped ? 0 : bus.maxSpeed;
+  const accelRate = bus.isStopped ? 520 : 320;
+  if (bus.speed < targetSpeed) {
+    bus.speed = Math.min(targetSpeed, bus.speed + accelRate * dt);
+  } else if (bus.speed > targetSpeed) {
+    bus.speed = Math.max(targetSpeed, bus.speed - accelRate * dt);
   }
 
-  const driveSpeed = bus.currentSpeed;
+  // Update stopState variable
+  if (bus.speed <= 2) {
+    bus.stopState = isBusInsideBay(bus) ? StopState.IN_BAY : StopState.STOPPED;
+  } else if (bus.isStopped) {
+    bus.stopState = StopState.BRAKING;
+  } else {
+    bus.stopState = StopState.MOVING;
+  }
+
+  // Update safetyStatus variable
+  bus.safetyStatus = computeSafetyStatus(bus);
+
+  const driveSpeed = bus.speed;
   state.distanceRemaining = Math.max(0, state.distanceRemaining - driveSpeed * dt);
   if (driveSpeed > 5) {
     state.score += Math.round(driveSpeed * dt * 0.25);
@@ -1036,66 +1108,146 @@ function drawRoadFog() {
 function drawBus() {
   const bus = state.bus;
   const flicker = bus.headlightFlicker;
+  const hw = bus.width / 2;
+  const hh = bus.height / 2;
+  const roadBob = bus.speed > 5 ? Math.sin(state.roadScroll * 0.19) * 0.7 : 0;
+
+  ctx.save();
+  ctx.translate(bus.x, bus.y + roadBob);
+  ctx.rotate(bus.tilt);
 
   if (bus.invulnTimer > 0 && Math.floor(bus.invulnTimer * 16) % 2 === 0) {
     ctx.globalAlpha = 0.45;
   }
 
-  // Headlight beam
-  const beamStartX = bus.x + bus.width / 2 - 4;
-  const beamGrad = ctx.createLinearGradient(beamStartX, bus.y, beamStartX + 340, bus.y);
-  beamGrad.addColorStop(0, `rgba(255, 228, 165, ${0.32 * flicker})`);
-  beamGrad.addColorStop(0.55, `rgba(215, 200, 150, ${0.1 * flicker})`);
-  beamGrad.addColorStop(1, "rgba(215, 200, 150, 0)");
-
-  ctx.fillStyle = beamGrad;
+  // Wide ambient headlight haze sweeping the dark highway
+  const outerBeam = ctx.createLinearGradient(hw - 4, 0, hw + 380, 0);
+  outerBeam.addColorStop(0, `rgba(255, 224, 152, ${0.24 * flicker})`);
+  outerBeam.addColorStop(0.45, `rgba(215, 198, 145, ${0.1 * flicker})`);
+  outerBeam.addColorStop(1, "rgba(215, 198, 145, 0)");
+  ctx.fillStyle = outerBeam;
   ctx.beginPath();
-  ctx.moveTo(beamStartX, bus.y - 12);
-  ctx.lineTo(beamStartX + 340, bus.y - 78);
-  ctx.lineTo(beamStartX + 340, bus.y + 78);
-  ctx.lineTo(beamStartX, bus.y + 12);
+  ctx.moveTo(hw - 2, -14);
+  ctx.lineTo(hw + 380, -96);
+  ctx.lineTo(hw + 380, 96);
+  ctx.lineTo(hw - 2, 14);
   ctx.closePath();
   ctx.fill();
 
-  // Ground shadow
-  ctx.fillStyle = "rgba(0, 0, 0, 0.55)";
-  ctx.fillRect(bus.x - bus.width / 2 + 4, bus.y + bus.height / 2 - 4, bus.width - 8, 8);
+  // Dual focused glowing headlight cones (left & right lamps)
+  for (const offsetY of [-10, 10]) {
+    const coreBeam = ctx.createLinearGradient(hw, offsetY, hw + 260, offsetY);
+    coreBeam.addColorStop(0, `rgba(255, 244, 200, ${0.42 * flicker})`);
+    coreBeam.addColorStop(0.55, `rgba(255, 224, 148, ${0.14 * flicker})`);
+    coreBeam.addColorStop(1, "rgba(255, 224, 148, 0)");
+    ctx.fillStyle = coreBeam;
+    ctx.beginPath();
+    ctx.moveTo(hw - 1, offsetY - 4);
+    ctx.lineTo(hw + 260, offsetY - 42);
+    ctx.lineTo(hw + 260, offsetY + 42);
+    ctx.lineTo(hw - 1, offsetY + 4);
+    ctx.closePath();
+    ctx.fill();
+  }
 
-  // Bus body
-  ctx.fillStyle = "#2b323f";
-  ctx.fillRect(bus.x - bus.width / 2, bus.y - bus.height / 2, bus.width, bus.height);
+  // Ground contact shadow
+  ctx.fillStyle = "rgba(0, 0, 0, 0.58)";
+  ctx.beginPath();
+  ctx.roundRect(-hw + 3, hh - 5, bus.width - 6, 10, 4);
+  ctx.fill();
 
-  // Roof trim
-  ctx.fillStyle = "#3c4557";
-  ctx.fillRect(bus.x - bus.width / 2 + 4, bus.y - bus.height / 2 + 3, bus.width - 8, 6);
+  // Wheels tucked along body edges
+  ctx.fillStyle = "#0e1116";
+  ctx.fillRect(-hw + 16, -hh - 2, 18, 4);
+  ctx.fillRect(-hw + 16, hh - 2, 18, 4);
+  ctx.fillRect(hw - 34, -hh - 2, 18, 4);
+  ctx.fillRect(hw - 34, hh - 2, 18, 4);
 
-  // Warm dim interior windows
-  ctx.fillStyle = "rgba(235, 195, 115, 0.45)";
+  // Side mirrors
+  ctx.fillStyle = "#1c222e";
+  ctx.fillRect(hw - 10, -hh - 4, 4, 4);
+  ctx.fillRect(hw - 10, hh, 4, 4);
+
+  // Main rounded coach body
+  ctx.fillStyle = "#262e3c";
+  ctx.beginPath();
+  ctx.roundRect(-hw, -hh, bus.width, bus.height, 6);
+  ctx.fill();
+
+  // Body outline trim
+  ctx.strokeStyle = "rgba(110, 128, 158, 0.32)";
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  // Roof fairing & AC unit
+  ctx.fillStyle = "#364054";
+  ctx.beginPath();
+  ctx.roundRect(-hw + 5, -hh + 4, bus.width - 14, bus.height - 8, 4);
+  ctx.fill();
+
+  ctx.fillStyle = "#212836";
+  ctx.fillRect(-20, -hh + 8, 28, bus.height - 16);
+  ctx.strokeStyle = "rgba(148, 163, 184, 0.18)";
+  ctx.strokeRect(-20, -hh + 8, 28, bus.height - 16);
+
+  // Warm dim interior passenger windows
+  ctx.fillStyle = "rgba(235, 195, 118, 0.5)";
   for (let i = 0; i < 4; i++) {
-    ctx.fillRect(bus.x - bus.width / 2 + 12 + i * 21, bus.y - 6, 15, 10);
+    ctx.beginPath();
+    ctx.roundRect(-hw + 12 + i * 21, -hh + 6, 16, 6, 1.5);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.roundRect(-hw + 12 + i * 21, hh - 12, 16, 6, 1.5);
+    ctx.fill();
   }
 
-  // Front windshield
-  ctx.fillStyle = "#192231";
-  ctx.fillRect(bus.x + bus.width / 2 - 14, bus.y - bus.height / 2 + 4, 10, bus.height - 8);
+  // Front panoramic windshield
+  ctx.fillStyle = "#131c29";
+  ctx.beginPath();
+  ctx.roundRect(hw - 13, -hh + 5, 9, bus.height - 10, 2);
+  ctx.fill();
 
-  // Tail lights & brake glow
-  if (bus.isStopped) {
-    ctx.shadowColor = "rgba(255, 50, 62, 0.9)";
-    ctx.shadowBlur = 16;
-    ctx.fillStyle = "#ff4452";
-  } else {
-    ctx.fillStyle = "#d12c38";
-  }
-  ctx.fillRect(bus.x - bus.width / 2 - 2, bus.y - 12, 3, 7);
-  ctx.fillRect(bus.x - bus.width / 2 - 2, bus.y + 5, 3, 7);
+  // Warm amber LED roof destination bar near windshield
+  ctx.fillStyle = `rgba(255, 194, 92, ${0.85 * flicker})`;
+  ctx.shadowColor = "rgba(255, 170, 64, 0.7)";
+  ctx.shadowBlur = 6;
+  ctx.fillRect(hw - 17, -9, 3, 18);
   ctx.shadowBlur = 0;
 
-  ctx.fillStyle = "#fff1c2";
-  ctx.fillRect(bus.x + bus.width / 2 - 1, bus.y - 12, 3, 6);
-  ctx.fillRect(bus.x + bus.width / 2 - 1, bus.y + 6, 3, 6);
+  // Tail lights & dynamic brake glow
+  const braking =
+    bus.stopState === StopState.BRAKING ||
+    bus.stopState === StopState.STOPPED ||
+    bus.stopState === StopState.IN_BAY;
+  if (braking) {
+    ctx.shadowColor = "rgba(255, 48, 62, 0.95)";
+    ctx.shadowBlur = 18;
+    ctx.fillStyle = "#ff4452";
+  } else {
+    ctx.shadowColor = "rgba(180, 28, 38, 0.45)";
+    ctx.shadowBlur = 6;
+    ctx.fillStyle = "#d12c38";
+  }
+  ctx.fillRect(-hw - 2, -13, 3.5, 8);
+  ctx.fillRect(-hw - 2, 5, 3.5, 8);
+  ctx.shadowBlur = 0;
 
-  ctx.globalAlpha = 1;
+  // Glowing front headlight bulbs & radial bloom
+  for (const offsetY of [-10, 10]) {
+    const bulbHalo = ctx.createRadialGradient(hw, offsetY, 1, hw, offsetY, 16);
+    bulbHalo.addColorStop(0, `rgba(255, 250, 224, ${0.95 * flicker})`);
+    bulbHalo.addColorStop(0.4, `rgba(255, 220, 140, ${0.42 * flicker})`);
+    bulbHalo.addColorStop(1, "rgba(255, 220, 140, 0)");
+    ctx.fillStyle = bulbHalo;
+    ctx.beginPath();
+    ctx.arc(hw, offsetY, 16, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = "#fff8dc";
+    ctx.fillRect(hw - 1.5, offsetY - 3, 3.5, 6);
+  }
+
+  ctx.restore();
 }
 
 function drawClickRipple() {
@@ -1165,10 +1317,29 @@ function drawHUD() {
   ctx.fillStyle = state.bus.health === 1 ? "#ef4444" : "#d9777f";
   ctx.fillText(`HULL ${hearts}`, 24, 40);
 
-  if (state.bus.isStopped) {
-    ctx.fillStyle = "#f87171";
-    ctx.fillText("STOPPED", 24, 62);
-  }
+  // Custom state variables readout: speed, stopState, safetyStatus
+  const kmh = Math.round(state.bus.speed * 0.28);
+  ctx.fillStyle = "rgba(195, 210, 232, 0.85)";
+  ctx.fillText(`SPEED ${kmh} KM/H`, 24, 62);
+
+  const stopLabel = state.bus.stopState.replace("-", " ").toUpperCase();
+  const stopColors = {
+    [StopState.MOVING]: "#93c5fd",
+    [StopState.BRAKING]: "#fbbf24",
+    [StopState.STOPPED]: "#f87171",
+    [StopState.IN_BAY]: "#6ee7b7",
+  };
+  ctx.fillStyle = stopColors[state.bus.stopState] || "#cbd5e1";
+  ctx.fillText(`STATE ${stopLabel}`, 24, 84);
+
+  const safetyColors = {
+    [SafetyStatus.SAFE]: "#6ee7b7",
+    [SafetyStatus.CAUTION]: "#fbbf24",
+    [SafetyStatus.DANGER]: "#fb923c",
+    [SafetyStatus.CRITICAL]: "#f87171",
+  };
+  ctx.fillStyle = safetyColors[state.bus.safetyStatus] || "#cbd5e1";
+  ctx.fillText(`SAFETY ${state.bus.safetyStatus.toUpperCase()}`, 24, 106);
 
   const progress = 1 - state.distanceRemaining / state.targetDistance;
   const barW = 260;
