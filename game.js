@@ -241,6 +241,216 @@ let fpsTimer = 0;
 
 // UI button hit-test rects updated on render
 let activeButtons = [];
+let audioContext = null;
+let audioMaster = null;
+let engineOscillator = null;
+let engineOscillatorLow = null;
+let engineGain = null;
+let engineFilter = null;
+let audioMuted = false;
+let audioUnlocked = false;
+let heartbeatTimer = 0;
+let whisperTimer = 0;
+
+function unlockAudio() {
+  const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+  if (!AudioContextClass) return;
+
+  if (!audioContext) {
+    audioContext = new AudioContextClass();
+    audioMaster = audioContext.createGain();
+    audioMaster.gain.value = audioMuted ? 0 : 0.72;
+    audioMaster.connect(audioContext.destination);
+
+    engineFilter = audioContext.createBiquadFilter();
+    engineFilter.type = "lowpass";
+    engineFilter.frequency.value = 170;
+    engineFilter.Q.value = 0.7;
+    engineGain = audioContext.createGain();
+    engineGain.gain.value = 0;
+    engineFilter.connect(engineGain);
+    engineGain.connect(audioMaster);
+
+    engineOscillator = audioContext.createOscillator();
+    engineOscillator.type = "sawtooth";
+    engineOscillator.frequency.value = 42;
+    engineOscillator.connect(engineFilter);
+
+    engineOscillatorLow = audioContext.createOscillator();
+    engineOscillatorLow.type = "sine";
+    engineOscillatorLow.frequency.value = 21;
+    engineOscillatorLow.connect(engineFilter);
+    engineOscillator.start();
+    engineOscillatorLow.start();
+  }
+
+  if (audioContext.state === "suspended") {
+    audioContext.resume();
+  }
+  audioUnlocked = true;
+}
+
+function toggleAudioMute() {
+  unlockAudio();
+  audioMuted = !audioMuted;
+  if (audioMaster && audioContext) {
+    audioMaster.gain.setTargetAtTime(audioMuted ? 0 : 0.72, audioContext.currentTime, 0.035);
+  }
+}
+
+function createNoiseSource(duration) {
+  const buffer = audioContext.createBuffer(1, audioContext.sampleRate * duration, audioContext.sampleRate);
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < data.length; i++) {
+    data[i] = Math.random() * 2 - 1;
+  }
+  const source = audioContext.createBufferSource();
+  source.buffer = buffer;
+  return source;
+}
+
+function playBrakeSqueal() {
+  if (!audioUnlocked || audioMuted || !audioContext) return;
+  const now = audioContext.currentTime;
+  const source = createNoiseSource(0.75);
+  const filter = audioContext.createBiquadFilter();
+  filter.type = "bandpass";
+  filter.frequency.setValueAtTime(1180, now);
+  filter.frequency.exponentialRampToValueAtTime(760, now + 0.68);
+  filter.Q.value = 3.2;
+  const gain = audioContext.createGain();
+  gain.gain.setValueAtTime(0.001, now);
+  gain.gain.exponentialRampToValueAtTime(0.09, now + 0.045);
+  gain.gain.exponentialRampToValueAtTime(0.001, now + 0.72);
+  source.connect(filter);
+  filter.connect(gain);
+  gain.connect(audioMaster);
+  source.start(now);
+  source.stop(now + 0.75);
+}
+
+function playSafeStopChime() {
+  if (!audioUnlocked || audioMuted || !audioContext) return;
+  const now = audioContext.currentTime;
+  [523.25, 659.25, 783.99].forEach((frequency, index) => {
+    const oscillator = audioContext.createOscillator();
+    const gain = audioContext.createGain();
+    const start = now + index * 0.09;
+    oscillator.type = "sine";
+    oscillator.frequency.value = frequency;
+    gain.gain.setValueAtTime(0.001, start);
+    gain.gain.exponentialRampToValueAtTime(0.12, start + 0.025);
+    gain.gain.exponentialRampToValueAtTime(0.001, start + 0.55);
+    oscillator.connect(gain);
+    gain.connect(audioMaster);
+    oscillator.start(start);
+    oscillator.stop(start + 0.58);
+  });
+}
+
+function playCollisionThud() {
+  if (!audioUnlocked || audioMuted || !audioContext) return;
+  const now = audioContext.currentTime;
+  const noise = createNoiseSource(0.28);
+  const lowpass = audioContext.createBiquadFilter();
+  lowpass.type = "lowpass";
+  lowpass.frequency.value = 420;
+  const noiseGain = audioContext.createGain();
+  noiseGain.gain.setValueAtTime(0.32, now);
+  noiseGain.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
+  noise.connect(lowpass);
+  lowpass.connect(noiseGain);
+  noiseGain.connect(audioMaster);
+  noise.start(now);
+  noise.stop(now + 0.28);
+
+  const oscillator = audioContext.createOscillator();
+  const thudGain = audioContext.createGain();
+  oscillator.type = "sine";
+  oscillator.frequency.setValueAtTime(92, now);
+  oscillator.frequency.exponentialRampToValueAtTime(38, now + 0.22);
+  thudGain.gain.setValueAtTime(0.4, now);
+  thudGain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+  oscillator.connect(thudGain);
+  thudGain.connect(audioMaster);
+  oscillator.start(now);
+  oscillator.stop(now + 0.25);
+}
+
+function playHeartbeat(intensity) {
+  if (!audioUnlocked || audioMuted || !audioContext) return;
+  const now = audioContext.currentTime;
+  [0, 0.13].forEach((offset) => {
+    const oscillator = audioContext.createOscillator();
+    const gain = audioContext.createGain();
+    oscillator.type = "sine";
+    oscillator.frequency.setValueAtTime(72 - offset * 35, now + offset);
+    oscillator.frequency.exponentialRampToValueAtTime(42, now + offset + 0.11);
+    gain.gain.setValueAtTime(0.001, now + offset);
+    gain.gain.exponentialRampToValueAtTime(0.16 + intensity * 0.12, now + offset + 0.018);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.12);
+    oscillator.connect(gain);
+    gain.connect(audioMaster);
+    oscillator.start(now + offset);
+    oscillator.stop(now + offset + 0.13);
+  });
+}
+
+function playPursuerWhisper(intensity) {
+  if (!audioUnlocked || audioMuted || !audioContext) return;
+  const now = audioContext.currentTime;
+  const source = createNoiseSource(1.8);
+  const filter = audioContext.createBiquadFilter();
+  filter.type = "bandpass";
+  filter.frequency.setValueAtTime(680, now);
+  filter.frequency.linearRampToValueAtTime(240, now + 1.7);
+  filter.Q.value = 0.55;
+  const gain = audioContext.createGain();
+  gain.gain.setValueAtTime(0.001, now);
+  gain.gain.exponentialRampToValueAtTime(0.025 + intensity * 0.035, now + 0.35);
+  gain.gain.exponentialRampToValueAtTime(0.001, now + 1.8);
+  source.connect(filter);
+  filter.connect(gain);
+  gain.connect(audioMaster);
+  source.start(now);
+  source.stop(now + 1.8);
+}
+
+function updateAudio(dt) {
+  if (!audioUnlocked || !audioContext || !engineGain) return;
+
+  const bus = state.bus;
+  const speedRatio = bus.maxSpeed > 0 ? Math.max(0, Math.min(1, bus.speed / bus.maxSpeed)) : 0;
+  const isPlaying = state.mode === GameState.PLAYING;
+  const targetEngineGain = isPlaying ? 0.018 + speedRatio * 0.055 : 0.001;
+  engineGain.gain.setTargetAtTime(targetEngineGain, audioContext.currentTime, 0.12);
+  engineOscillator.frequency.setTargetAtTime(38 + speedRatio * 34, audioContext.currentTime, 0.1);
+  engineOscillatorLow.frequency.setTargetAtTime(19 + speedRatio * 17, audioContext.currentTime, 0.1);
+
+  if (!isPlaying) {
+    heartbeatTimer = 0;
+    whisperTimer = 0;
+    return;
+  }
+
+  const proximity = Math.max(0, Math.min(1, state.entity.proximity));
+  if (proximity >= 0.46) {
+    const intensity = (proximity - 0.46) / 0.54;
+    heartbeatTimer -= dt;
+    whisperTimer -= dt;
+    if (heartbeatTimer <= 0) {
+      playHeartbeat(intensity);
+      heartbeatTimer = 1.05 - intensity * 0.48;
+    }
+    if (whisperTimer <= 0) {
+      playPursuerWhisper(intensity);
+      whisperTimer = 3.2 - intensity * 1.35 + Math.random() * 1.2;
+    }
+  } else {
+    heartbeatTimer = Math.max(0, heartbeatTimer - dt);
+    whisperTimer = Math.max(0, whisperTimer - dt);
+  }
+}
 
 function clearTransientInput() {
   keysJustPressed.clear();
@@ -320,7 +530,11 @@ const PREVENT_DEFAULT_KEYS = new Set([
 ]);
 
 window.addEventListener("keydown", (event) => {
+  unlockAudio();
   const code = event.code;
+  if (code === "KeyU" && !event.repeat) {
+    toggleAudioMute();
+  }
   if (PREVENT_DEFAULT_KEYS.has(code) || PREVENT_DEFAULT_KEYS.has(event.key)) {
     event.preventDefault();
   }
@@ -329,6 +543,8 @@ window.addEventListener("keydown", (event) => {
   }
   keysHeld.add(code);
 });
+
+window.addEventListener("pointerdown", unlockAudio, { once: true });
 
 window.addEventListener("keyup", (event) => {
   keysHeld.delete(event.code);
@@ -366,8 +582,12 @@ function getCanvasPointerCoords(event) {
 }
 
 function toggleBusStop() {
+  const wasStopped = state.bus.isStopped;
   state.bus.isStopped = !state.bus.isStopped;
   state.bus.targetY = null;
+  if (!wasStopped && state.bus.isStopped && state.bus.speed > 18) {
+    playBrakeSqueal();
+  }
 }
 
 function handleInstantRestart() {
@@ -832,6 +1052,7 @@ function updatePlaying(dt) {
       if (activeBay.isSafe) {
         state.safeStopsCleared += 1;
         state.score += 150;
+        playSafeStopChime();
         // Safe stop pushes the shadowy pursuer back
         state.entity.proximity = Math.max(0.06, state.entity.proximity - 0.24);
         state.entity.repelTimer = 0.7;
@@ -1008,6 +1229,7 @@ function updatePlaying(dt) {
       state.screenShake = 13;
       state.flashAlpha = 0.48;
       spawnSparks(hazard.x, hazard.y, "#fb923c", 20);
+      playCollisionThud();
       showNotice("HIT BLOCKER! SLOWED  •  SHADOW CLOSING IN", "#fb923c", 1.8);
       state.hazards.splice(i, 1);
 
@@ -1050,6 +1272,7 @@ function updatePlaying(dt) {
 function update(dt) {
   state.totalTime += dt;
   state.stateTime += dt;
+  updateAudio(dt);
 
   // Global instant restart hotkey across end states
   if (
@@ -2084,11 +2307,33 @@ function drawHUD() {
   const btnH = 34;
   const btnX = WIDTH - 20 - btnW;
   const btnY = (hudH - btnH) / 2;
+  const muteW = 64;
+  const muteX = btnX - muteW - 8;
+  const muteHovered =
+    pointerPos.x >= muteX &&
+    pointerPos.x <= muteX + muteW &&
+    pointerPos.y >= btnY &&
+    pointerPos.y <= btnY + btnH;
   const restartHovered =
     pointerPos.x >= btnX &&
     pointerPos.x <= btnX + btnW &&
     pointerPos.y >= btnY &&
     pointerPos.y <= btnY + btnH;
+
+  ctx.fillStyle = muteHovered ? "rgba(71, 85, 105, 0.42)" : "rgba(20, 27, 39, 0.9)";
+  ctx.strokeStyle = muteHovered ? "#cbd5e1" : "rgba(100, 116, 139, 0.72)";
+  ctx.lineWidth = 1.3;
+  ctx.beginPath();
+  ctx.roundRect(muteX, btnY, muteW, btnH, 5);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.font = 'bold 12px "Courier New", Courier, monospace';
+  ctx.fillStyle = audioMuted ? "#f87171" : "#d1fae5";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(audioMuted ? "UNMUTE" : "MUTE", muteX + muteW / 2, btnY + btnH / 2);
+  activeButtons.push({ x: muteX, y: btnY, w: muteW, h: btnH, onClick: toggleAudioMute });
 
   ctx.fillStyle = restartHovered ? "rgba(184, 53, 63, 0.34)" : "rgba(32, 16, 22, 0.9)";
   ctx.strokeStyle = restartHovered ? "#f87171" : "rgba(184, 53, 63, 0.82)";
