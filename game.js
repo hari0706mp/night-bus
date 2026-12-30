@@ -1948,10 +1948,11 @@ function drawBus() {
   }
 
   // Narrow cone beams add a readable cut-through of the fog.
+  const beamPulse = 0.96 + 0.04 * Math.sin(state.totalTime * 7.3);
   for (const offsetY of [-10, 10]) {
     const cone = ctx.createLinearGradient(hw, offsetY, hw + 215, offsetY);
-    cone.addColorStop(0, `rgba(255, 250, 218, ${0.52 * flicker})`);
-    cone.addColorStop(0.4, `rgba(255, 229, 162, ${0.17 * flicker})`);
+    cone.addColorStop(0, `rgba(255, 250, 218, ${0.52 * flicker * beamPulse})`);
+    cone.addColorStop(0.4, `rgba(255, 229, 162, ${0.17 * flicker * beamPulse})`);
     cone.addColorStop(1, "rgba(255, 229, 162, 0)");
     ctx.fillStyle = cone;
     ctx.beginPath();
@@ -2560,9 +2561,12 @@ function drawHUD() {
   for (const [key, label] of hints) {
     const keyWidth = ctx.measureText(key).width + 10;
     ctx.fillStyle = "rgba(27, 35, 49, 0.95)";
+    ctx.shadowColor = "rgba(92, 120, 156, 0.35)";
+    ctx.shadowBlur = 3;
     ctx.beginPath();
     ctx.roundRect(chipX, hintY + 5, keyWidth, 15, 3);
     ctx.fill();
+    ctx.shadowBlur = 0;
     ctx.fillStyle = "#d7dee8";
     ctx.fillText(key, chipX + 5, hintY + 16);
     chipX += keyWidth + 4;
@@ -3045,7 +3049,8 @@ function render() {
 
   if (state.screenTransition) {
     const progress = 1 - state.screenTransition.life / state.screenTransition.maxLife;
-    const alpha = progress < 0.5 ? progress * 2 : (1 - progress) * 2;
+    const fade = progress < 0.5 ? progress * 2 : (1 - progress) * 2;
+    const alpha = fade * fade * (3 - 2 * fade);
     ctx.fillStyle = `rgba(2, 3, 7, ${Math.max(0, Math.min(1, alpha))})`;
     ctx.fillRect(0, 0, WIDTH, HEIGHT);
   }
