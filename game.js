@@ -146,6 +146,8 @@ function createAmbientEntities(level = 1) {
       speed: 285 + Math.random() * 245,
       drift: -68 - Math.random() * 55,
       alpha: 0.08 + Math.random() * 0.22,
+      depth: 0.72 + Math.random() * 0.48,
+      windPhase: Math.random() * Math.PI * 2,
     })),
     stars: Array.from({ length: 75 }, () => ({
       x: Math.random() * WIDTH,
@@ -746,6 +748,9 @@ function updateHighwayWorld(dt, roadSpeed) {
   for (const particle of state.ambient.fogParticles) {
     particle.x -= (particle.speed + roadSpeed * 0.08) * dt;
     particle.y += Math.sin(state.totalTime * 0.55 + particle.phase) * particle.drift * dt;
+    if (particle.y < 258 || particle.y > 582) {
+      particle.y = 275 + Math.random() * 285;
+    }
     if (particle.x + particle.radius < -40) {
       particle.x = WIDTH + particle.radius + Math.random() * 120;
       particle.y = 275 + Math.random() * 285;
@@ -753,8 +758,9 @@ function updateHighwayWorld(dt, roadSpeed) {
   }
 
   for (const streak of state.ambient.rain) {
-    streak.x += streak.drift * dt;
-    streak.y += streak.speed * dt;
+    streak.x +=
+      (streak.drift + Math.sin(state.totalTime * 0.7 + streak.windPhase) * 8) * dt;
+    streak.y += streak.speed * streak.depth * dt;
     if (streak.y > HEIGHT + 45 || streak.x < -80) {
       streak.x = Math.random() * (WIDTH + 180) - 90;
       streak.y = -45 - Math.random() * 90;
