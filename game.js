@@ -130,6 +130,23 @@ function createAmbientEntities(level = 1) {
       speed: 20 + Math.random() * 32,
       alpha: 0.032 + (i % 3) * 0.014,
     })),
+    fogParticles: Array.from({ length: 42 }, () => ({
+      x: Math.random() * (WIDTH + 180) - 90,
+      y: 275 + Math.random() * 285,
+      radius: 12 + Math.random() * 32,
+      speed: 8 + Math.random() * 18,
+      drift: -4 + Math.random() * 8,
+      alpha: 0.018 + Math.random() * 0.035,
+      phase: Math.random() * Math.PI * 2,
+    })),
+    rain: Array.from({ length: 95 }, () => ({
+      x: Math.random() * (WIDTH + 180) - 90,
+      y: Math.random() * (HEIGHT + 80) - 40,
+      length: 7 + Math.random() * 15,
+      speed: 285 + Math.random() * 245,
+      drift: -68 - Math.random() * 55,
+      alpha: 0.08 + Math.random() * 0.22,
+    })),
     stars: Array.from({ length: 75 }, () => ({
       x: Math.random() * WIDTH,
       y: Math.random() * (HORIZON_Y - 22),
@@ -175,6 +192,7 @@ function createInitialState(level = 1) {
     guardrailScroll: 0,
     screenShake: 0,
     flashAlpha: 0,
+    screenTransition: null,
     distanceRemaining: targetDistance,
     targetDistance,
     baseSpeed,
@@ -465,6 +483,7 @@ function setState(nextMode) {
   state.mode = nextMode;
   state.stateTime = 0;
   state.screenShake = 0;
+  state.screenTransition = { life: 0.55, maxLife: 0.55 };
   clearTransientInput();
   activeButtons = [];
 }
@@ -721,6 +740,24 @@ function updateHighwayWorld(dt, roadSpeed) {
     if (fog.x + fog.radiusX < -40) {
       fog.x = WIDTH + fog.radiusX + 40;
       fog.y = ROAD_TOP - 15 + Math.random() * (ROAD_HEIGHT + 75);
+    }
+  }
+
+  for (const particle of state.ambient.fogParticles) {
+    particle.x -= (particle.speed + roadSpeed * 0.08) * dt;
+    particle.y += Math.sin(state.totalTime * 0.55 + particle.phase) * particle.drift * dt;
+    if (particle.x + particle.radius < -40) {
+      particle.x = WIDTH + particle.radius + Math.random() * 120;
+      particle.y = 275 + Math.random() * 285;
+    }
+  }
+
+  for (const streak of state.ambient.rain) {
+    streak.x += streak.drift * dt;
+    streak.y += streak.speed * dt;
+    if (streak.y > HEIGHT + 45 || streak.x < -80) {
+      streak.x = Math.random() * (WIDTH + 180) - 90;
+      streak.y = -45 - Math.random() * 90;
     }
   }
 }
@@ -1273,6 +1310,12 @@ function update(dt) {
   state.totalTime += dt;
   state.stateTime += dt;
   updateAudio(dt);
+  if (state.screenTransition) {
+    state.screenTransition.life -= dt;
+    if (state.screenTransition.life <= 0) {
+      state.screenTransition = null;
+    }
+  }
 
   // Global instant restart hotkey across end states
   if (
@@ -1815,6 +1858,44 @@ function drawRoadFog() {
   }
 }
 
+function drawFogParticles() {
+  ctx.save();
+  ctx.globalCompositeOperation = "screen";
+  for (const particle of state.ambient.fogParticles) {
+    const pulse = 0.72 + 0.28 * Math.sin(state.totalTime * 0.35 + particle.phase);
+    const grad = ctx.createRadialGradient(
+      particle.x,
+      particle.y,
+      1,
+      particle.x,
+      particle.y,
+      particle.radius
+    );
+    grad.addColorStop(0, `rgba(153, 169, 190, ${particle.alpha * pulse})`);
+    grad.addColorStop(0.42, `rgba(116, 133, 158, ${particle.alpha * 0.62 * pulse})`);
+    grad.addColorStop(1, "rgba(92, 109, 134, 0)");
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(particle.x, particle.y, particle.radius, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawRain() {
+  ctx.save();
+  ctx.lineCap = "round";
+  for (const streak of state.ambient.rain) {
+    ctx.strokeStyle = `rgba(174, 196, 218, ${streak.alpha})`;
+    ctx.lineWidth = streak.length > 17 ? 1.1 : 0.75;
+    ctx.beginPath();
+    ctx.moveTo(streak.x, streak.y);
+    ctx.lineTo(streak.x + streak.drift * 0.035, streak.y + streak.length);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
 function drawBus() {
   const bus = state.bus;
   const flicker = bus.headlightFlicker;
@@ -1856,6 +1937,22 @@ function drawBus() {
     ctx.lineTo(hw + 260, offsetY - 42);
     ctx.lineTo(hw + 260, offsetY + 42);
     ctx.lineTo(hw - 1, offsetY + 4);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // Narrow cone beams add a readable cut-through of the fog.
+  for (const offsetY of [-10, 10]) {
+    const cone = ctx.createLinearGradient(hw, offsetY, hw + 215, offsetY);
+    cone.addColorStop(0, `rgba(255, 250, 218, ${0.52 * flicker})`);
+    cone.addColorStop(0.4, `rgba(255, 229, 162, ${0.17 * flicker})`);
+    cone.addColorStop(1, "rgba(255, 229, 162, 0)");
+    ctx.fillStyle = cone;
+    ctx.beginPath();
+    ctx.moveTo(hw, offsetY - 2.5);
+    ctx.lineTo(hw + 215, offsetY - 19);
+    ctx.lineTo(hw + 215, offsetY + 19);
+    ctx.lineTo(hw, offsetY + 2.5);
     ctx.closePath();
     ctx.fill();
   }
@@ -2432,15 +2529,41 @@ function drawHUD() {
     ctx.restore();
   }
 
-  // Bottom compact key hint
-  ctx.textAlign = "center";
-  ctx.font = '12px "Courier New", Courier, monospace';
-  ctx.fillStyle = "rgba(155, 172, 198, 0.52)";
-  ctx.fillText(
-    "W/S or ↑/↓ steer  •  SPACE/ENTER stop  •  R restart  •  CLICK lane/bus  •  ESC menu",
-    WIDTH / 2,
-    HEIGHT - 22
-  );
+  // Bottom compact control hint bar
+  const hintX = 166;
+  const hintY = 568;
+  const hintW = 628;
+  const hintH = 25;
+  ctx.fillStyle = "rgba(5, 8, 14, 0.88)";
+  ctx.beginPath();
+  ctx.roundRect(hintX, hintY, hintW, hintH, 5);
+  ctx.fill();
+  ctx.strokeStyle = "rgba(103, 120, 145, 0.32)";
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.textAlign = "left";
+  ctx.font = '10px "Courier New", Courier, monospace';
+  const hints = [
+    ["W/S ↑/↓", "STEER"],
+    ["SPACE/ENTER", "STOP"],
+    ["R", "RESTART"],
+    ["CLICK", "LANE/BUS"],
+    ["ESC", "MENU"],
+  ];
+  let chipX = hintX + 10;
+  for (const [key, label] of hints) {
+    const keyWidth = ctx.measureText(key).width + 10;
+    ctx.fillStyle = "rgba(27, 35, 49, 0.95)";
+    ctx.beginPath();
+    ctx.roundRect(chipX, hintY + 5, keyWidth, 15, 3);
+    ctx.fill();
+    ctx.fillStyle = "#d7dee8";
+    ctx.fillText(key, chipX + 5, hintY + 16);
+    chipX += keyWidth + 4;
+    ctx.fillStyle = "rgba(155, 172, 198, 0.72)";
+    ctx.fillText(label, chipX, hintY + 16);
+    chipX += ctx.measureText(label).width + 13;
+  }
   ctx.restore();
 
   // Pointer feedback when hovering the RESTART button
@@ -2897,7 +3020,9 @@ function render() {
   drawParticles();
   drawStreetlamps();
   drawRoadFog();
+  drawFogParticles();
   drawVignette();
+  drawRain();
 
   if (state.flashAlpha > 0.01) {
     ctx.fillStyle = `rgba(170, 20, 32, ${state.flashAlpha})`;
@@ -2910,6 +3035,13 @@ function render() {
     drawHUD();
   } else {
     drawStateOverlay();
+  }
+
+  if (state.screenTransition) {
+    const progress = 1 - state.screenTransition.life / state.screenTransition.maxLife;
+    const alpha = progress < 0.5 ? progress * 2 : (1 - progress) * 2;
+    ctx.fillStyle = `rgba(2, 3, 7, ${Math.max(0, Math.min(1, alpha))})`;
+    ctx.fillRect(0, 0, WIDTH, HEIGHT);
   }
 }
 
