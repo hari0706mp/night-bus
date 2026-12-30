@@ -790,9 +790,13 @@ function updatePlaying(dt) {
     Math.min(LANE_COUNT - 1, Math.floor((bus.y - ROAD_TOP) / LANE_HEIGHT))
   );
 
-  // Subtle headlight flicker
-  bus.headlightFlicker =
-    0.92 + 0.08 * Math.sin(state.totalTime * 11.3) * Math.sin(state.totalTime * 27.1);
+  // Intermittent headlight flicker, with a few brief drops into darkness
+  const flickerNoise =
+    Math.sin(state.totalTime * 11.3) * 0.5 +
+    Math.sin(state.totalTime * 27.1) * 0.32 +
+    Math.sin(state.totalTime * 53.7) * 0.18;
+  const dip = Math.sin(state.totalTime * 4.7) > 0.965 ? 0.18 : 0;
+  bus.headlightFlicker = Math.max(0.58, 0.86 + flickerNoise * 0.14 - dip);
 
   if (bus.invulnTimer > 0) {
     bus.invulnTimer = Math.max(0, bus.invulnTimer - dt);
@@ -1927,6 +1931,58 @@ function drawHazards() {
   }
 }
 
+function drawIncomingHazardTelegraphs() {
+  const bus = state.bus;
+
+  for (const h of state.hazards) {
+    if (!h.patrol || h.x < bus.x + 120 || h.x > WIDTH + 90) continue;
+
+    const indicatorX = Math.min(WIDTH - 24, h.x);
+    const pulse = 0.55 + Math.abs(Math.sin(h.pulsePhase * 1.8)) * 0.45;
+    const proximityFade = Math.max(0.35, Math.min(1, (WIDTH + 60 - h.x) / 240));
+
+    ctx.save();
+    ctx.globalAlpha = pulse * proximityFade;
+
+    if (h.x > WIDTH - 18) {
+      ctx.strokeStyle = "#fb923c";
+      ctx.fillStyle = "rgba(251, 146, 60, 0.16)";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(WIDTH - 42, h.y - 18);
+      ctx.lineTo(WIDTH - 10, h.y);
+      ctx.lineTo(WIDTH - 42, h.y + 18);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else {
+      ctx.setLineDash([5, 7]);
+      ctx.strokeStyle = "rgba(251, 146, 60, 0.58)";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(indicatorX + 20, h.y);
+      ctx.lineTo(h.x - h.width / 2 - 12, h.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    ctx.fillStyle = "#fff7ed";
+    ctx.shadowColor = "#fb923c";
+    ctx.shadowBlur = 12;
+    ctx.beginPath();
+    ctx.arc(indicatorX, h.y, 9, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+
+    ctx.fillStyle = "#7c2d12";
+    ctx.font = "bold 12px Courier New";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("!", indicatorX, h.y + 0.5);
+    ctx.restore();
+  }
+}
+
 function drawParticles() {
   for (const p of state.particles) {
     const alpha = Math.max(0, p.life / p.maxLife);
@@ -2553,6 +2609,25 @@ function drawVignette() {
 
   ctx.fillStyle = vignette;
   ctx.fillRect(0, 0, WIDTH, HEIGHT);
+
+  const pursuerDanger = state.mode === GameState.PLAYING
+    ? Math.max(0, Math.min(1, (state.entity.proximity - 0.46) / 0.54))
+    : 0;
+  if (pursuerDanger > 0.01) {
+    const dangerGlow = ctx.createRadialGradient(
+      WIDTH / 2,
+      HEIGHT / 2,
+      HEIGHT * 0.24,
+      WIDTH / 2,
+      HEIGHT / 2,
+      WIDTH * 0.68
+    );
+    dangerGlow.addColorStop(0, "rgba(150, 10, 22, 0)");
+    dangerGlow.addColorStop(0.48, `rgba(150, 10, 22, ${pursuerDanger * 0.12})`);
+    dangerGlow.addColorStop(1, `rgba(190, 12, 26, ${pursuerDanger * 0.58})`);
+    ctx.fillStyle = dangerGlow;
+    ctx.fillRect(0, 0, WIDTH, HEIGHT);
+  }
 }
 
 function render() {
@@ -2570,6 +2645,7 @@ function render() {
   drawBusStopBays();
   drawGuardrailsAndLaneMarkings();
   drawHazards();
+  drawIncomingHazardTelegraphs();
   drawBus();
   drawShadowEntity();
   drawClickRipple();
